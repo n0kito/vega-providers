@@ -132,7 +132,7 @@ export async function resolveWikidataExternalIds({
       headers: {
         Accept: "application/sparql-results+json, application/json",
         "User-Agent":
-          "VegaProviders/1.0 (https://github.com/nokitomo/vega-providers)",
+          "VegaProviders/1.0 (https://github.com/nokitom0/vega-providers)",
       },
       params: {
         format: "json",
