@@ -44,6 +44,7 @@
     "test:stream:dedup": "node tests/stream-dedup.js",
     "test:torrentio": "node tests/torrentio-provider.js",
     "test:ui": "npm run test:interactive",
+    "stage:streamingunity-catalog": "node scripts/stage-streamingunity-catalog.js",
     "build": "node build-simple.js",
     "build:vega": "node build-simple.js",
     "build:dev": "cross-env SKIP_MINIFY=true node build-simple.js",

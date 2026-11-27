@@ -488,3 +488,23 @@ Live runs are not a controlled before/after comparison: upstream requests and
 emulator load still dominate cold startup. Prepared transitions are faster;
 subsequent cards can still require waiting when not prepared.
 iOS and end-to-end video playback are outside this hero-focused validation.
+
+### StreamingUnity downloadable catalog
+
+Build the provider bundles as usual. To stage a compact catalog produced by
+Cinema locally, run:
+
+```sh
+npm run stage:streamingunity-catalog -- PATH_TO_CATALOG_OUTPUT [DISTRIBUTION_DIRECTORY]
+```
+
+The input directory contains `manifest.json` and `streamingunity.sqlite.gz`.
+The command verifies the compressed bytes, writes the content-addressed archive
+under `catalogs/streamingunity/` and activates the catalog by writing its
+pointer last. Include that directory when deploying the provider source.
+The catalog pointer is independent of the provider's JavaScript version.
+The local development server serves it under `/catalogs/`.
+
+StreamingUnity accepts optional catalog hints scoped to the provider title ID.
+Episode hints use the provider episode ID and can additionally verify the source
+title. Clients without catalog support continue to use the live provider.

@@ -32,6 +32,8 @@ class DevServer {
     // Serve static files from dist directory
     this.app.use("/dist", express.static(this.distDir));
 
+    this.app.use("/catalogs", express.static(path.join(this.currentDir, "catalogs")));
+
     // JSON parsing
     this.app.use(express.json());
 

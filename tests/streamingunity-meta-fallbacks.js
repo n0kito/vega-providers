@@ -143,6 +143,20 @@ const buildContext = () => {
     "TMDB logo artwork must be requested ahead of the provider logo",
   );
 
+  const verified = buildContext();
+  const overridden = await metaModule.getMeta({
+    link: BASE_URL + "/it/titles/77-provider-movie",
+    providerContext: verified.providerContext,
+    catalogHints: {
+      titleId: "77", ids: {tmdb: null, imdb: null, tvdb: null}, fields: {age: 15, title: "Reviewed"},
+      artwork: {poster: "https://example.test/reviewed.jpg"}, providerArtworkOnly: true,
+    },
+  });
+  assert.equal(overridden.title, "Reviewed");
+  assert.equal(overridden.age, 15);
+  assert.equal(overridden.imdbId, "");
+  assert.equal(overridden.extra.artworkCandidates.poster[0].url, "https://example.test/reviewed.jpg");
+  assert.equal(verified.requests.length, 1);
   console.log("streamingunity meta fallbacks: OK");
 })().catch((error) => {
   console.error(error);

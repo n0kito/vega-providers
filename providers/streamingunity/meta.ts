@@ -1,3 +1,4 @@
+import type { StreamingCatalogHints } from "./catalogHints";
 import { ArtworkCandidate, ContentInventory, Info, Link, ProviderContext } from "../types";
 import {
   DEFAULT_CDN_URL,
@@ -825,11 +826,13 @@ export const getContentInventory = async ({
 export const getMeta = async function ({
   link,
   purpose = "full",
+  catalogHints,
   providerContext,
 }: {
   link: string;
   provider: string;
   purpose?: "full" | "hero";
+  catalogHints?: StreamingCatalogHints;
   providerContext: ProviderContext;
 }): Promise<Info> {
   try {
@@ -855,10 +858,20 @@ export const getMeta = async function ({
     const url = buildLocaleUrl(buildTitlePath(titleId, slugFromLink), baseUrl);
     const html = await fetchHtml(url, providerContext);
     const page = extractInertiaPage(html, cheerio);
-    const title = page?.props?.title;
-    if (!title) {
+    const liveTitle = page?.props?.title;
+    if (!liveTitle) {
       throw new Error("Missing title data");
     }
+
+    const hints = catalogHints?.titleId === titleId ? catalogHints : undefined;
+    const ids = hints?.ids;
+    const title = ids ? {
+      ...liveTitle,
+      ...("tmdb" in ids ? {tmdb_id: ids.tmdb} : {}),
+      ...("imdb" in ids ? {imdb_id: ids.imdb} : {}),
+      ...("tvdb" in ids ? {tvdb_id: ids.tvdb, thetvdb_id: ids.tvdb,
+        tvdb_movie_id: ids.tvdb, tvdb_show_id: ids.tvdb} : {}),
+    } : liveTitle;
 
     const slug = resolveTitleSlug(title, DEFAULT_LOCALE) || slugFromLink;
     const cdnUrl = resolveCdnUrl(page?.props, baseUrl, DEFAULT_CDN_URL);
@@ -886,6 +899,10 @@ export const getMeta = async function ({
 
     let cast = normalizePeople(title?.main_actors || []);
     const directors = normalizePeople(title?.main_directors || []);
+    if (!genres.length && hints?.fallback?.genres) genres = hints.fallback.genres;
+    if (!cast.length && hints?.fallback?.cast) cast = hints.fallback.cast;
+    titleName = hints?.fields?.title ?? titleName;
+    plot = hints?.fields?.synopsis ?? plot;
 
     const releaseDate = title?.release_date_it || title?.release_date;
     const lastAirDate = title?.last_air_date_it || title?.last_air_date;
@@ -893,6 +910,11 @@ export const getMeta = async function ({
     let year = extractYear(releaseDate || lastAirDate);
     let runtime = normalizeRuntime(title?.runtime);
     let rating = title?.score != null ? String(title.score) : "";
+    if (hints?.fields?.year !== undefined) year = String(hints.fields.year);
+    if (hints?.fields?.runtime !== undefined) runtime = String(hints.fields.runtime);
+    rating = hints?.fields?.score ?? rating;
+    const liveAge = title?.age == null || title.age === "" ? undefined : Number(String(title.age).trim().replace(/\+$/, ""));
+    const age = hints?.fields?.age ?? (Number.isFinite(liveAge) ? liveAge : hints?.fallback?.age);
 
     const type = String(title?.type || "").toLowerCase() === "tv" ? "series" : "movie";
     const providerExternalIds = readStreamingUnityExternalIds(title, type);
@@ -907,8 +929,8 @@ export const getMeta = async function ({
           providerContext,
           title,
           type,
-          needTvdb: !tvdbId,
-          needImdb: !imdbId,
+          needTvdb: !tvdbId && ids?.tvdb !== null,
+          needImdb: !imdbId && ids?.imdb !== null,
         }).then(ids => {
           resolvedExternalIds = ids;
           tvdbId = tvdbId || ids.tvdbId;
@@ -956,7 +978,7 @@ export const getMeta = async function ({
     const tmdbType: TmdbMediaType = type === "series" ? "tv" : "movie";
     // Artwork does not depend on text enrichment. Keep the exact source/locale
     // selection, but overlap its requests with missing text/credits resolution.
-    const artworkPromise = captureAsync(resolveExternalFallbackArtwork({
+    const artworkPromise = hints?.providerArtworkOnly ? null : captureAsync(resolveExternalFallbackArtwork({
       providerContext,
       title,
       type,
@@ -1020,12 +1042,24 @@ export const getMeta = async function ({
     plot = pickPresent(plot, tvdbText?.synopsis) || "";
 
     const artworkResult = await artworkPromise;
-    if ("error" in artworkResult) throw artworkResult.error;
-    const fallbackArtwork = artworkResult.value;
+    if (artworkResult && "error" in artworkResult) throw artworkResult.error;
+    const fallbackArtwork = artworkResult?.value ?? {poster, logo, background, sources: undefined, candidates: undefined};
     poster = fallbackArtwork.poster || "";
     logo = fallbackArtwork.logo || "";
     background = fallbackArtwork.background || "";
+    poster = hints?.artwork?.poster ?? poster;
+    logo = hints?.artwork?.logo ?? logo;
+    background = hints?.artwork?.background ?? background;
 
+    const artworkSources: NonNullable<NonNullable<Info["extra"]>["artworkSources"]> = {...fallbackArtwork.sources};
+    const artworkCandidates = {...fallbackArtwork.candidates};
+    for (const role of ["poster","logo","background"] as const) {
+      const url = hints?.artwork?.[role];
+      if (!url) continue;
+      artworkSources[role] = "catalog";
+      artworkCandidates[role] = [{source: "catalog", url},
+        ...(artworkCandidates[role] || []).filter(candidate => candidate.url !== url)];
+    }
     const related = buildRelated(page?.props?.sliders || [], baseUrl, cdnUrl);
 
     let linkList: Link[] = [];
@@ -1089,6 +1123,7 @@ export const getMeta = async function ({
 
     return {
       title: titleName,
+      ...(age === undefined ? {} : {age}),
       synopsis: normalizeText(plot || ""),
       image: poster || background || "",
       logo: logo || undefined,
@@ -1098,7 +1133,7 @@ export const getMeta = async function ({
       year: year || undefined,
       runtime: runtime || undefined,
       country: title?.country || undefined,
-      director: directors[0] || undefined,
+      director: directors[0] || hints?.fallback?.directors?.join(", ") || undefined,
       type,
       tags: tags.length > 0 ? tags : undefined,
       genres: genres.length > 0 ? genres : undefined,
@@ -1141,8 +1176,8 @@ export const getMeta = async function ({
           dub: title?.dub_ita || undefined,
         },
         mappings: aniBridgeExtra.mappings,
-        artworkSources: fallbackArtwork.sources,
-        artworkCandidates: fallbackArtwork.candidates,
+        artworkSources: hints?.artwork ? artworkSources : fallbackArtwork.sources,
+        artworkCandidates: hints?.artwork ? artworkCandidates : fallbackArtwork.candidates,
         meta: {
           status: title?.status || undefined,
           type: title?.type || undefined,

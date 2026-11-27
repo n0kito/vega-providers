@@ -62,6 +62,7 @@ export interface Stream {
 
 // getInfo
 export type ArtworkSource =
+  | "catalog"
   | "tmdb"
   | "cinemeta"
   | "provider"
@@ -74,6 +75,7 @@ export type ArtworkCandidate = {
 };
 
 export interface Info {
+  age?: number;
   titleKey?: string;
   titleParams?: I18nParams;
   title: string;
@@ -170,6 +172,7 @@ export interface Info {
 }
 // getEpisodeLinks
 export interface EpisodeLink {
+  duration?: number;
   metadataSources?: Record<string, {title?: string; synopsis?: string; thumbnail?: string;
     titleLanguage?: string; synopsisLanguage?: string}>;
   title: string;
