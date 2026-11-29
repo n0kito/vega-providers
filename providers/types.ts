@@ -109,6 +109,29 @@ export interface Info {
   studio?: string;
   episodesCount?: number;
   extra?: {
+    altadefinizione?: {
+      originalTitle?: string;
+      italianTitle?: string;
+      englishTitle?: string;
+      tagline?: string;
+      releaseDate?: string;
+      releaseStatus?: string;
+      originalLanguage?: string;
+      certification?: string;
+      spokenLanguages?: string[];
+      productionCompanies?: string[];
+      productionCountries?: string[];
+      creators?: string[];
+      networks?: string[];
+      keywords?: string[];
+      tile?: string;
+      catalogQuality?: string;
+      inCinema?: boolean;
+      subIta?: boolean;
+      imdbVotes?: number;
+      userRating?: string;
+      userVotes?: number;
+    };
     animeunity?: {
       japaneseTitle?: string;
       italianTitle?: string;

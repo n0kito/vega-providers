@@ -18,7 +18,7 @@ export const PASTEBIN_PROVIDERS: Record<string, PastebinProviderConfig> = {
     fallback: "https://guardaserietv.biz",
   },
   altadefinizionez: {
-    match: /(?:^|\.)altadefinizione(?:z)?\./i,
-    fallback: "https://altadefinizione.autos",
+    match: /^(?:www\.)?altadefinizionex\.[a-z]{2,}$/i,
+    fallback: "https://altadefinizionex.stream",
   },
 };

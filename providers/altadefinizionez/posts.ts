@@ -1,4 +1,8 @@
 import { Post, ProviderContext } from "../types";
+import { archivePosts, archiveQuery } from "./archive";
+import { artworkUrl, readPageProps, records, titleId } from "./pageData";
+import { REQUEST_TIMEOUT } from "./utils/constants";
+import { isModernAltadefinizione, resolveBaseUrl, resolveUrl, responsePageUrl } from "./utils/url";
 import {
   normalizeArchiveCountry,
   normalizeArchiveGenre,
@@ -9,31 +13,7 @@ import {
   normalizeArchiveYear,
 } from "./filters";
 
-const DEFAULT_BASE_URL = "https://altadefinizione.autos";
-const REQUEST_TIMEOUT = 10000;
-
-const normalizeBaseUrl = (value: string) => value.replace(/\/+$/, "");
 const HERO_RANDOM_FLAG = "random";
-
-const resolveBaseUrl = async (
-  providerContext: ProviderContext
-): Promise<string> => {
-  try {
-    const resolved = await providerContext.getBaseUrl("altadefinizionez");
-    if (resolved) {
-      return normalizeBaseUrl(resolved);
-    }
-  } catch (_) {
-    // ignore and fall back to default
-  }
-  return DEFAULT_BASE_URL;
-};
-
-const resolveUrl = (href: string, baseUrl: string): string => {
-  if (!href) return "";
-  if (/^https?:\/\//i.test(href)) return href;
-  return new URL(href, baseUrl).href;
-};
 
 const stripHash = (href: string): string => href.split("#")[0];
 
@@ -270,8 +250,7 @@ const isDetailLink = (href: string, baseUrl: string): boolean => {
   if (!href) return false;
   try {
     const resolved = new URL(href, baseUrl);
-    const baseHost = new URL(baseUrl).hostname;
-    if (!resolved.hostname.endsWith(baseHost)) return false;
+    if (resolved.origin !== new URL(baseUrl).origin) return false;
     return /\/\d+[^/]*\.html\/?$/i.test(resolved.pathname);
   } catch (_) {
     return false;
@@ -333,7 +312,7 @@ const extractImage = (
     img.attr("data-original") ||
     img.attr("src") ||
     "";
-  return src ? resolveUrl(src, baseUrl) : "";
+  return artworkUrl(src, baseUrl);
 };
 
 const addPost = (
@@ -362,7 +341,9 @@ const parseGridPosts = (
 
     const title =
       item.find(".movie-title a").first().text().trim() ||
+      anchor.attr("data-title") ||
       anchor.attr("title") ||
+      anchor.find("img").attr("alt") ||
       anchor.text().trim();
     const image = extractImage(item.find(".movie-poster").first(), baseUrl);
     const episodeLabel = item
@@ -420,7 +401,8 @@ const parseTrendingPosts = (
   $: any,
   baseUrl: string,
   posts: Post[],
-  seen: Set<string>
+  seen: Set<string>,
+  posters: Map<number, string>,
 ): void => {
   const container = $("#trending").first();
   if (!container.length) return;
@@ -432,10 +414,14 @@ const parseTrendingPosts = (
     if (!isDetailLink(resolved, baseUrl)) return;
 
     const title =
+      anchor.attr("data-title") ||
       anchor.attr("title") ||
       anchor.text().trim() ||
-      item.find(".movie-title a").first().text().trim();
-    const image = extractImage(item.find(".movie-poster").first(), baseUrl);
+      item.find(".movie-title a").first().text().trim() ||
+      anchor.find("img").attr("alt");
+    const id = titleId(new URL(resolved).pathname);
+    const image = (id === undefined ? undefined : posters.get(id)) ||
+      extractImage(item.find(".movie-poster").first(), baseUrl);
 
     addPost(posts, seen, {
       title: title,
@@ -457,7 +443,8 @@ const parseFallbackPosts = (
     const resolved = stripHash(resolveUrl(href, baseUrl));
     if (!isDetailLink(resolved, baseUrl)) return;
 
-    const title = anchor.attr("title") || anchor.text().trim();
+    const title = anchor.attr("data-title") || anchor.attr("title") ||
+      anchor.find("img").attr("alt") || anchor.text().trim();
     const image = extractImage(anchor, baseUrl);
 
     addPost(posts, seen, {
@@ -507,9 +494,18 @@ const fetchTrendingPosts = async ({
   });
   const html = typeof res.data === "string" ? res.data : String(res.data ?? "");
   const $ = cheerio.load(html || "");
+  const pageUrl = responsePageUrl(res, baseUrl);
+  const posters = new Map<number, string>();
+  for (const props of readPageProps($)) {
+    for (const item of records(props.items)) {
+      const id = item.legacyId ?? item.id;
+      const poster = artworkUrl(item.posterUrl, pageUrl);
+      if (typeof id === "number" && poster) posters.set(id, poster);
+    }
+  }
   const posts: Post[] = [];
   const seen = new Set<string>();
-  parseTrendingPosts($, baseUrl, posts, seen);
+  parseTrendingPosts($, pageUrl, posts, seen, posters);
   return posts;
 };
 
@@ -559,7 +555,7 @@ const fetchPostsPage = async ({
   });
   const html = typeof res.data === "string" ? res.data : String(res.data ?? "");
   return {
-    posts: parsePostsFromHtml(html, baseUrl, cheerio),
+    posts: parsePostsFromHtml(html, responsePageUrl(res, url), cheerio),
     html,
   };
 };
@@ -629,6 +625,14 @@ export const getPosts = async function ({
       });
     }
 
+    const params = archiveQuery(parsedFilter.filter);
+    if (params) {
+      const posts = await archivePosts({
+        baseUrl, params, page, random: parsedFilter.random, providerContext, signal,
+      });
+      if (posts) return posts;
+    }
+
     if (parsedFilter.random && isArchiveFilter(normalizedFilter)) {
       return await fetchRandomArchivePosts({
         baseUrl,
@@ -668,10 +672,22 @@ export const getSearchPosts = async function ({
     if (signal?.aborted) return [];
     const normalized = (searchQuery || "").trim();
     if (!normalized) return [];
-    if (page > 1) return [];
-
     const { axios, commonHeaders, cheerio } = providerContext;
     const baseUrl = await resolveBaseUrl(providerContext);
+    const posts = await archivePosts({
+      baseUrl, params: new URLSearchParams({q: normalized}), page, providerContext, signal,
+    });
+    if (posts) return posts;
+    if (page > 1) return [];
+    if (isModernAltadefinizione(baseUrl)) {
+      const url = `${baseUrl}/archivio?search=${encodeURIComponent(normalized)}`;
+      const res = await axios.get(url, {
+        headers: {...commonHeaders, Referer: `${baseUrl}/`},
+        timeout: REQUEST_TIMEOUT,
+        signal,
+      });
+      return parsePostsFromHtml(String(res.data ?? ""), responsePageUrl(res, url), cheerio);
+    }
     const body = `do=search&subaction=search&story=${encodeURIComponent(
       normalized
     )}`;
@@ -688,7 +704,7 @@ export const getSearchPosts = async function ({
 
     return parsePostsFromHtml(
       typeof res.data === "string" ? res.data : String(res.data ?? ""),
-      baseUrl,
+      responsePageUrl(res, baseUrl),
       cheerio
     );
   } catch (err) {

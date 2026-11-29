@@ -1,29 +1,8 @@
 import { Info, Link, ProviderContext } from "../types";
-
-const DEFAULT_BASE_URL = "https://altadefinizione.autos";
-const REQUEST_TIMEOUT = 10000;
-
-const normalizeBaseUrl = (value: string) => value.replace(/\/+$/, "");
-
-const resolveBaseUrl = async (
-  providerContext: ProviderContext
-): Promise<string> => {
-  try {
-    const resolved = await providerContext.getBaseUrl("altadefinizionez");
-    if (resolved) {
-      return normalizeBaseUrl(resolved);
-    }
-  } catch (_) {
-    // ignore and fall back to default
-  }
-  return DEFAULT_BASE_URL;
-};
-
-const resolveUrl = (href: string, baseUrl: string): string => {
-  if (!href) return "";
-  if (/^https?:\/\//i.test(href)) return href;
-  return new URL(href, baseUrl).href;
-};
+import { artworkUrl, readTitlePage } from "./pageData";
+import { structuredRelated, structuredSeasonLinks, titleMetadata } from "./titleMetadata";
+import { REQUEST_TIMEOUT } from "./utils/constants";
+import { resolveBaseUrl, resolveContentPageUrl, resolveUrl, responsePageUrl } from "./utils/url";
 
 const cleanText = (value: string): string =>
   value
@@ -428,9 +407,8 @@ const extractRelatedItems = (
 
   containers.forEach((element: any) => {
     const item = $(element);
-    const anchor =
-      item.find(".movie_horizontal-title a[href]").first() ||
-      item.find("a[href]").first();
+    const primaryAnchor = item.find(".movie_horizontal-title a[href]").first();
+    const anchor = primaryAnchor.length ? primaryAnchor : item.find("a[href]").first();
     const href = anchor.attr("href") || "";
     const resolved = resolveUrl(href, baseUrl);
     if (!isDetailLink(resolved, baseUrl)) return;
@@ -469,9 +447,9 @@ export const getMeta = async function ({
   try {
     const { axios, cheerio, commonHeaders } = providerContext;
     const baseUrl = await resolveBaseUrl(providerContext);
-    const pageUrl = resolveUrl(link, baseUrl).split("#")[0];
+    const requestedUrl = resolveContentPageUrl(link, baseUrl);
 
-    const res = await axios.get(pageUrl, {
+    const res = await axios.get(requestedUrl, {
       headers: {
         ...commonHeaders,
         Referer: `${baseUrl}/`,
@@ -481,8 +459,12 @@ export const getMeta = async function ({
 
     const html = res.data || "";
     const $ = cheerio.load(html);
+    const pageUrl = responsePageUrl(res, requestedUrl);
+    const page = readTitlePage($, pageUrl);
+    const metadata = page && titleMetadata(page, pageUrl);
 
     const title =
+      metadata?.title ||
       $(".movie_entry-title").first().text().trim() ||
       $("meta[property='og:title']").attr("content")?.trim() ||
       $("h1").first().text().trim() ||
@@ -491,7 +473,6 @@ export const getMeta = async function ({
     const posterRaw =
       $(".movie_entry-poster").attr("data-src") ||
       $(".movie_entry-poster").attr("src") ||
-      $("meta[property='og:image']").attr("content") ||
       "";
     const backgroundRaw =
       $(".player .layer-image").first().attr("data-src") ||
@@ -528,56 +509,64 @@ export const getMeta = async function ({
     const jsonLdImages = jsonLd ? extractJsonLdTextList(jsonLd.image) : [];
 
     const image =
-      (posterRaw ? resolveUrl(posterRaw, baseUrl) : "") ||
-      (jsonLdImages[0] ? resolveUrl(jsonLdImages[0], baseUrl) : "");
+      metadata?.poster ||
+      artworkUrl(posterRaw, pageUrl) ||
+      (!page ? artworkUrl(jsonLdImages[0], pageUrl) : "") ||
+      "";
     const background =
-      (backgroundRaw ? resolveUrl(backgroundRaw, baseUrl) : "") ||
-      (jsonLdImages[0] ? resolveUrl(jsonLdImages[0], baseUrl) : "") ||
-      image;
+      metadata?.background || artworkUrl(backgroundRaw, pageUrl) || undefined;
 
     const synopsis =
-      cleanText($(".movie_entry-plot").text() || "") || jsonLdDescription;
-    const imdbId = extractImdbId(html);
-    const rating = $(".label.imdb").first().text().trim() || jsonLdRating;
+      metadata?.synopsis || cleanText($(".movie_entry-plot").text() || "") || jsonLdDescription;
+    const imdbId = metadata?.imdbId || (!page ? extractImdbId(html) : "");
+    const rating = metadata?.rating || $(".label.imdb").first().text().trim() || jsonLdRating;
 
-    const yearRaw = extractDetailValue($, "Anno") || jsonLdYear;
-    const runtime = extractDetailValue($, "Durata") || jsonLdRuntime;
-    const country = extractDetailValue($, "Paese") || jsonLdCountries[0] || "";
+    const yearRaw = metadata?.year || extractDetailValue($, "Anno") || jsonLdYear;
+    const runtime = metadata?.runtime || extractDetailValue($, "Durata") || jsonLdRuntime;
+    const country = extractDetailValue($, "Paese") || metadata?.country || jsonLdCountries[0] || "";
     const director =
+      metadata?.director ||
       extractDetailValue($, "Regista") ||
       extractDetailValue($, "Regia") ||
       jsonLdDirectors[0] ||
       "";
-    let genres = extractDetailList($, "Genere");
+    let genres = metadata?.genres || extractDetailList($, "Genere");
     if (genres.length === 0 && jsonLdGenres.length > 0) {
       genres = jsonLdGenres;
     }
     const tagKeys = buildTagKeys(genres);
     const tags = genres.length > 0 ? genres : undefined;
     const castRaw = extractDetailValue($, "Cast");
-    const cast = castRaw
+    const cast = metadata?.cast || (castRaw
       ? castRaw
           .split(",")
           .map((value: string) => value.trim())
           .filter(Boolean)
-      : jsonLdActors;
+      : jsonLdActors);
 
-    const isSeries =
+    const isSeries = page ? page.kind === "series" :
       $(".series-select").length > 0 || /\/serie-tv\//i.test(pageUrl);
 
-    const related = extractRelatedItems($, baseUrl);
+    const currentRelated = page && structuredRelated(page, pageUrl);
+    const related = currentRelated?.length ? currentRelated : extractRelatedItems($, pageUrl);
 
     let linkList: Link[] = [];
     let episodesCount: number | undefined = undefined;
-    const isUpcomingContent = hasUpcomingSignal([
+    const isUpcomingContent = page ? page.item.upcoming === true : hasUpcomingSignal([
       genres.join(" "),
       synopsis,
       title,
     ]);
-    const availability = extractAvailabilityDate([yearRaw, synopsis, title]);
+    const availability = extractAvailabilityDate([
+      metadata?.providerMetadata.releaseDate || "", String(yearRaw), synopsis, title,
+    ]);
 
     if (isSeries) {
-      const seriesLinks = buildSeriesLinks($, pageUrl, {
+      const structured = page ? structuredSeasonLinks(page, pageUrl) : [];
+      const seriesLinks = structured.length ? {
+        linkList: structured,
+        episodesCount: structured.reduce((total, season) => total + (season.directLinks?.length || 0), 0),
+      } : buildSeriesLinks($, pageUrl, {
         isUpcoming: isUpcomingContent,
         availabilityDate: availability.date,
         availabilityPrecision: availability.precision,
@@ -623,8 +612,12 @@ export const getMeta = async function ({
       title,
       synopsis,
       image,
-      background: background || undefined,
-      poster: image,
+      background,
+      poster: image || undefined,
+      logo: metadata?.logo || undefined,
+      trailers: metadata?.trailers,
+      age: metadata?.age,
+      studio: metadata?.studio,
       imdbId,
       year: yearRaw || undefined,
       runtime: runtime || undefined,
@@ -638,9 +631,11 @@ export const getMeta = async function ({
       cast,
       episodesCount,
       extra: {
+        ...(metadata ? {ids: metadata.ids, altadefinizione: metadata.providerMetadata} : {}),
         artworkSources: {
           poster: image ? "provider" : undefined,
           background: background ? "provider" : undefined,
+          logo: metadata?.logo ? "provider" : undefined,
         },
       },
       related,

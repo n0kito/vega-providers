@@ -10,7 +10,8 @@ export const resolveBaseUrl = async (
   try {
     const resolved = await providerContext.getBaseUrl("altadefinizionez");
     if (resolved) {
-      return normalizeBaseUrl(resolved);
+      const baseUrl = normalizeBaseUrl(resolved);
+      return baseUrl === "https://altadefinizione.autos" ? DEFAULT_BASE_URL : baseUrl;
     }
   } catch (_) {
     // ignore and fall back to default
@@ -22,6 +23,42 @@ export const resolveUrl = (href: string, baseUrl: string): string => {
   if (!href) return "";
   if (/^https?:\/\//i.test(href)) return href;
   return new URL(href, baseUrl).href;
+};
+
+export const isModernAltadefinizione = (url: string): boolean => {
+  try {
+    return /^(?:www\.)?altadefinizionex\.[a-z]{2,}$/i.test(new URL(url).hostname);
+  } catch (_) {
+    return false;
+  }
+};
+
+export const resolveContentPageUrl = (link: string, baseUrl: string): string => {
+  const url = new URL(link, baseUrl);
+  if (isModernAltadefinizione(baseUrl) && (isModernAltadefinizione(url.href) ||
+      /^(?:www\.)?altadefinizione(?:z)?\.[a-z]{2,}$/i.test(url.hostname))) {
+    // Older saved links can point at a domain that no longer serves redirects.
+    return resolveUrl(url.pathname + url.search, baseUrl);
+  }
+  url.hash = "";
+  return url.href;
+};
+
+export const responsePageUrl = (
+  response: {request?: {responseURL?: string; res?: {responseUrl?: string}}},
+  requestedUrl: string
+): string => {
+  const finalUrl = response.request?.responseURL || response.request?.res?.responseUrl;
+  if (!finalUrl) return requestedUrl;
+  try {
+    const final = new URL(finalUrl, requestedUrl);
+    if (final.origin === new URL(requestedUrl).origin || isModernAltadefinizione(final.href)) {
+      return final.href;
+    }
+  } catch (_) {
+    // Keep using the requested URL if the adapter returned an invalid one.
+  }
+  return requestedUrl;
 };
 
 export const normalizeStreamLink = (href: string, baseUrl: string): string => {
