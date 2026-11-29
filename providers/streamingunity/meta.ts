@@ -41,6 +41,9 @@ import {
   StreamingUnityExternalIds,
 } from "./externalMappings";
 import { buildAniBridgeExtra } from "../animeunity/mappings";
+import {
+  buildHeroPreview, providerTrailerUrls, resolveCinemetaSupplement, tmdbTrailerUrls,
+} from "./titleVideos";
 
 const pickLogoImage = (
   images: any[] | undefined,
@@ -70,7 +73,8 @@ const normalizeRuntime = (
   if (value === null || value === undefined) return undefined;
   const raw = typeof value === "number" ? value : Number.parseInt(String(value), 10);
   if (Number.isFinite(raw)) {
-    const total = Math.max(0, Math.floor(raw));
+    const total = Math.floor(raw);
+    if (total <= 0) return undefined;
     const hours = Math.floor(total / 60);
     const minutes = total % 60;
     if (hours > 0 && minutes > 0) return `${hours}h ${minutes}m`;
@@ -971,6 +975,10 @@ export const getMeta = async function ({
         }))
       : null;
     const tmdbType: TmdbMediaType = type === "series" ? "tv" : "movie";
+    const heroPreview = buildHeroPreview(title?.preview, url);
+    const siteTrailers = providerTrailerUrls(title?.trailers);
+    const trailerPromise = siteTrailers.length ? Promise.resolve(siteTrailers)
+      : tmdbTrailerUrls(providerContext, tmdbId, tmdbType).catch(() => []);
     // Artwork does not depend on text enrichment. Keep the exact source/locale
     // selection, but overlap its requests with missing text/credits resolution.
     const artworkFields: TmdbArtworkField[] = (["logo", "poster", "background"] as const)
@@ -1042,6 +1050,16 @@ export const getMeta = async function ({
       : null;
     titleName = pickPresent(titleName, tvdbText?.title) || "";
     plot = pickPresent(plot, tvdbText?.synopsis) || "";
+
+    let trailers = await trailerPromise;
+    if (!runtime || !trailers.length) {
+      if (!imdbId && tmdbId && ids?.imdb !== null) {
+        await resolveMissingExternalIds().catch(() => undefined);
+      }
+      const supplement = await resolveCinemetaSupplement(providerContext, imdbId, type);
+      runtime ||= supplement.runtime || "";
+      if (!trailers.length) trailers = supplement.trailers || [];
+    }
 
     const artworkResult = await artworkPromise;
     if (artworkResult && "error" in artworkResult) throw artworkResult.error;
@@ -1189,6 +1207,8 @@ export const getMeta = async function ({
       logo: logo || undefined,
       background: background || poster || undefined,
       poster: poster || undefined,
+      ...(trailers.length ? {trailers} : {}),
+      ...(heroPreview ? {heroPreview} : {}),
       imdbId,
       year: year || undefined,
       runtime: runtime || undefined,

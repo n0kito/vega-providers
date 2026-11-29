@@ -94,6 +94,14 @@ export interface Info {
   background?: string;
   poster?: string;
   trailers?: string[];
+  heroPreview?: {
+    host: "vixcloud";
+    embedUrl: string;
+    referer: string;
+    videoId: number;
+    expiresAt?: number;
+    zoomFactor?: number;
+  };
   synopsis: string;
   imdbId: string;
   year?: string | number;

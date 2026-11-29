@@ -101,6 +101,19 @@ async function request(
   return promise;
 }
 
+export async function resolveApiTmdbTrailerKeys(
+  providerContext: ProviderContext,
+  apiKey: string,
+  path: string,
+  locale: string
+): Promise<string[]> {
+  const data = await request(providerContext, apiKey, `${path}/videos`, {language: locale});
+  return rows(data?.results)
+    .filter(item => item.site === "YouTube" && item.type === "Trailer")
+    .map(item => text(item.key) || "")
+    .filter(key => /^[\w-]{11}$/.test(key));
+}
+
 function mapImages(
   source: unknown,
   type: TmdbImageMetadata["type"]

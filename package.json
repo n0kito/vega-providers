@@ -37,6 +37,7 @@
     "test:hero:preparation": "node tests/hero-preparation.js",
     "test:meta:critical-path": "node tests/meta-critical-path.js",
     "test:streamingunity:meta": "node tests/streamingunity-meta-fallbacks.js",
+    "test:streamingunity:title-videos": "node tests/streamingunity-title-videos.js",
     "test:streamingunity:inertia": "node tests/streamingunity-inertia-parser.js",
     "test:streamingunity:catalog": "node --test tests/streamingunity-catalog.js tests/streamingunity-downloaded-catalog.js",
     "test:streamcenter:routing": "node tests/streamcenter-routing.js",
