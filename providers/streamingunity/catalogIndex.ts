@@ -1,8 +1,10 @@
 import { StreamingCatalogHints, StreamingEpisodeHint } from "./catalogHints";
 import { extractTitleId } from "./utils";
+import { ArtworkQuality, resizeTmdbArtwork } from "./artworkQuality";
+import { yieldToUi } from "./catalogProcessing";
 
 type Rule = Record<string, any>;
-type Title = {
+export type Title = {
   workId: number; active: boolean; name: string; type: string; year: number | null; age: number | null;
   ids?: Rule; policy?: Rule; correctedIds?: Rule; artwork?: Rule; seasons?: number[];
   episodes?: EpisodeReference[];
@@ -19,9 +21,12 @@ export type CatalogIndex = {
   titles: Map<string, Title>;
   paths: Map<string, string>;
   rules: Map<string, Rule>;
+  cards?: Map<string, CatalogCard>;
 };
 
-export function parseCatalog(json: string): CatalogIndex {
+export type CatalogCard = [titleId: string, workId: number, title: string | null, image: string | null];
+
+export async function parseCatalog(json: string): Promise<CatalogIndex> {
   const payload = JSON.parse(json);
   if (payload?.format !== "vega-cinema-streamingunity-json-v1" || payload.schemaVersion !== 1 ||
       payload.provider !== "streamingunity") throw new Error("Unsupported StreamingUnity catalog");
@@ -39,10 +44,12 @@ export function parseCatalog(json: string): CatalogIndex {
   const titles = new Map<string, Title>();
   const paths = new Map<string, string>();
   const works = new Map<number, Title>();
+  let processed = 0;
   for (const [workId, active, , name, , type, year, age] of
     rows<[number, number, unknown, string, unknown, string, number | null, number | null]>(
       "works", "id,active,replaced_by,title,original_title,type,year,age")) {
     works.set(workId, {workId, active: active === 1, name, type, year, age});
+    if (++processed % 2048 === 0) await yieldToUi();
   }
   if (!works.size || [...works.values()].filter(work => work.active).length !== payload.activeCount) {
     throw new Error("Invalid StreamingUnity work count");
@@ -55,12 +62,14 @@ export function parseCatalog(json: string): CatalogIndex {
     if (available === 1 && extractTitleId(path) === titleId && /^\/it\/titles\//.test(path)) {
       paths.set(titleId, path);
     }
+    if (++processed % 2048 === 0) await yieldToUi();
   }
   for (const [source, id, workId] of rows<[string, string, number]>("work_ids", "source,source_id,work_id")) {
     const work = works.get(workId);
     if (!work) throw new Error("Invalid StreamingUnity external ID reference");
     const ids = work.ids ??= {};
     ids[source] = Object.prototype.hasOwnProperty.call(ids, source) && ids[source] !== id ? null : id;
+    if (++processed % 2048 === 0) await yieldToUi();
   }
   for (const [workId, policy] of rows<[number, Rule]>("work_policy", "work_id,policy")) {
     works.get(workId)!.policy = policy;
@@ -72,10 +81,12 @@ export function parseCatalog(json: string): CatalogIndex {
   }
   for (const [workId, role, url] of rows<[number, string, string, number]>("artwork", "work_id,role,url,forced")) {
     if (/^https?:\/\//i.test(url)) (works.get(workId)!.artwork ??= {})[role] = url;
+    if (++processed % 2048 === 0) await yieldToUi();
   }
   for (const [workId, number] of rows<[number, number, unknown, unknown, unknown]>(
     "seasons", "work_id,number,title,year,mappings")) {
     (works.get(workId)!.seasons ??= []).push(number);
+    if (++processed % 2048 === 0) await yieldToUi();
   }
   const episodes = new Map(rows<[number, number, number, number, string | null]>(
     "episodes", "id,work_id,season,number,title").map(row => [row[0], row]));
@@ -90,6 +101,7 @@ export function parseCatalog(json: string): CatalogIndex {
     const [, , season, number, title] = episode;
     (work.episodes ??= []).push({season, number, title, sourceSeason, sourceNumber, titleId, sourceId,
       mapping: mappings.get(episodeId)});
+    if (++processed % 2048 === 0) await yieldToUi();
   }
   const rules = new Map(rows<[string, string, Rule]>("overrides", "kind,key,rule")
     .map(([kind, key, rule]) => [kind + ":" + key, rule]));
@@ -140,15 +152,20 @@ export function workHints(index: CatalogIndex | undefined, titleId: string): Str
 }
 
 export function withCatalogArtwork<T extends {link: string; title: string; image?: string}>(
-  item: T, index?: CatalogIndex
+  item: T, index?: CatalogIndex, quality?: ArtworkQuality
 ): T {
-  const titleId = extractTitleId(item.link);
-  const work = index?.titles.get(titleId);
-  if (!work?.active) return item;
-  const image = work.artwork?.poster || work.artwork?.cover_mobile;
-  const title = index?.rules.get("id:streamingunity:" + titleId)?.metadata?.displayTitle ??
-    work.policy?.displayTitle;
-  return {...item, ...(image ? {image} : {}), ...(title ? {title} : {})};
+  const id = extractTitleId(item.link);
+  const card = index && (index.cards?.get(id) ?? catalogCard(index, id));
+  const image = resizeTmdbArtwork(card?.[3] || item.image, "poster", quality);
+  const title = card?.[2];
+  return image === item.image && !title ? item : {...item, ...(image ? {image} : {}), ...(title ? {title} : {})};
+}
+
+export function catalogCard(index: CatalogIndex, id: string): CatalogCard | undefined {
+  const work = index.titles.get(id);
+  if (!work?.active) return;
+  const title = index.rules.get("id:streamingunity:" + id)?.metadata?.displayTitle ?? work.policy?.displayTitle;
+  return [id, work.workId, title || null, work.artwork?.poster || work.artwork?.cover_mobile || null];
 }
 
 export function catalogEpisodeHints(index: CatalogIndex | undefined, titleId: string,

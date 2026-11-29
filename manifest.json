@@ -27,18 +27,20 @@
     "display_name": "StreamingUnity",
     "value": "streamingunity",
     "catalogManifest": "catalogs/streamingunity/manifest.json",
-    "version": "1.0.38",
+    "version": "1.0.39",
     "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/streamingunity.png",
     "type": "italy",
-    "disabled": false
+    "disabled": false,
+    "hasSettings": true
   },
   {
     "display_name": "StreamCenter",
     "value": "streamcenter",
-    "version": "1.0.45",
+    "version": "1.0.46",
     "icon": "",
     "type": "italy",
-    "disabled": false
+    "disabled": false,
+    "hasSettings": true
   },
   {
     "display_name": "Torrentio",

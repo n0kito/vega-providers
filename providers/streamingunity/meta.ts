@@ -1,6 +1,7 @@
 import type { StreamingCatalogHints } from "./catalogHints";
 import { composedSeasons, withCatalogArtwork, workHints } from "./catalogIndex";
 import { loadCatalog } from "./catalogStore";
+import { readArtworkQuality, resizeTmdbArtwork } from "./artworkQuality";
 import { ArtworkCandidate, ContentInventory, Info, Link, ProviderContext } from "../types";
 import {
   DEFAULT_CDN_URL,
@@ -859,9 +860,10 @@ export const getMeta = async function ({
 
     const slugFromLink = extractSlugFromLink(link);
     const url = buildLocaleUrl(buildTitlePath(titleId, slugFromLink), baseUrl);
-    const [html, catalog] = await Promise.all([
+    const [html, catalog, quality] = await Promise.all([
       fetchHtml(url, providerContext),
-      catalogHints?.titleId === titleId ? undefined : loadCatalog(providerContext),
+      catalogHints?.titleId === titleId ? undefined : loadCatalog(providerContext, false, {ids: [titleId]}),
+      readArtworkQuality(providerContext),
     ]);
     const page = extractInertiaPage(html, cheerio);
     const liveTitle = page?.props?.title;
@@ -1069,8 +1071,21 @@ export const getMeta = async function ({
       artworkCandidates[role] = [{source: "catalog", url},
         ...(artworkCandidates[role] || []).filter(candidate => candidate.url !== url)];
     }
-    const related = buildRelated(page?.props?.sliders || [], baseUrl, cdnUrl)
-      ?.map(item => withCatalogArtwork(item, catalog));
+    poster = resizeTmdbArtwork(poster, "poster", quality) ?? "";
+    logo = resizeTmdbArtwork(logo, "logo", quality) ?? "";
+    background = resizeTmdbArtwork(background, "background", quality) ?? "";
+    for (const role of ["poster", "logo", "background"] as const) {
+      if (artworkCandidates[role]) {
+        artworkCandidates[role] = artworkCandidates[role].map(candidate => ({
+          ...candidate, url: resizeTmdbArtwork(candidate.url, role, quality) ?? candidate.url,
+        }));
+      }
+    }
+    const relatedItems = buildRelated(page?.props?.sliders || [], baseUrl, cdnUrl);
+    const relatedCatalog = catalog && relatedItems?.length
+      ? await loadCatalog(providerContext, false, {ids: relatedItems.map(item => extractTitleId(item.link)), cardsOnly: true})
+      : catalog;
+    const related = relatedItems?.map(item => withCatalogArtwork(item, relatedCatalog, quality));
 
     let linkList: Link[] = [];
     let episodesCount: number | undefined = undefined;
@@ -1208,7 +1223,7 @@ export const getMeta = async function ({
         },
         mappings: aniBridgeExtra.mappings,
         artworkSources: hints?.artwork ? artworkSources : fallbackArtwork.sources,
-        artworkCandidates: hints?.artwork ? artworkCandidates : fallbackArtwork.candidates,
+        artworkCandidates: hints?.artwork || fallbackArtwork.candidates ? artworkCandidates : undefined,
         meta: {
           status: title?.status || undefined,
           type: title?.type || undefined,

@@ -1,6 +1,7 @@
 import { applyEpisodeHint, matchingEpisodeHint, type StreamingCatalogHints, type StreamingEpisodeHint } from "./catalogHints";
 import { catalogEpisodeHints, composedSeasons, workHints } from "./catalogIndex";
 import { loadCatalog } from "./catalogStore";
+import { readArtworkQuality, resizeTmdbArtwork } from "./artworkQuality";
 import { parseStreamingUnityPlaybackLink } from "./playback";
 import { EpisodeInventory, EpisodeLink, ProviderContext } from "../types";
 import {
@@ -348,14 +349,17 @@ export const getEpisodes = async function ({
     const seasonUrl = resolveUrl(url, baseUrl);
     if (!seasonUrl) return [];
 
-    const [html, catalog] = await Promise.all([
+    const requestedId = extractTitleId(seasonUrl);
+    const [html, prefetched, quality] = await Promise.all([
       fetchHtml(seasonUrl, providerContext),
-      catalogHints?.titleId === extractTitleId(seasonUrl) ? undefined : loadCatalog(providerContext),
+      catalogHints?.titleId === requestedId ? undefined : loadCatalog(providerContext, false, {ids: [requestedId]}),
+      readArtworkQuality(providerContext),
     ]);
     const page = extractInertiaPage(html, providerContext.cheerio);
     const title = page?.props?.title;
     const titleId = String(title?.id || extractTitleId(seasonUrl) || "").trim();
     if (!titleId) return [];
+    const catalog = titleId === requestedId ? prefetched : await loadCatalog(providerContext, false, {ids: [titleId]});
     const cdnUrl = resolveCdnUrl(page?.props, baseUrl);
 
     const loadedSeason = page?.props?.loadedSeason;
@@ -449,7 +453,9 @@ export const getEpisodes = async function ({
           }
         : enriched ? {...enriched, episodeNumber: episode.episodeNumber, seasonNumber: episode.seasonNumber} : episode;
       const corrected = hint ? applyEpisodeHint(base, hint) : base;
-      return canonicalSeason === undefined ? corrected : {...corrected, seasonNumber: canonicalSeason};
+      const thumbnail = resizeTmdbArtwork(corrected.thumbnail, "thumbnail", quality);
+      return {...corrected, ...(thumbnail !== corrected.thumbnail ? {thumbnail} : {}),
+        ...(canonicalSeason === undefined ? {} : {seasonNumber: canonicalSeason})};
     });
   } catch (err) {
     console.error("streamingunity episodes error", err);

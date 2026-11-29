@@ -1,6 +1,7 @@
 import { Post, ProviderContext } from "../types";
 import { withCatalogArtwork } from "./catalogIndex";
 import { loadCatalog } from "./catalogStore";
+import { readArtworkQuality } from "./artworkQuality";
 import {
   DEFAULT_CDN_URL,
   DEFAULT_LOCALE,
@@ -8,6 +9,7 @@ import {
   buildLocaleUrl,
   extractInertiaPage,
   normalizeText,
+  extractTitleId,
   pickImageByType,
   resolveCdnUrl,
   resolveBaseUrl,
@@ -666,12 +668,19 @@ const getLiveSearchPosts = async function ({
 
 export async function getPosts(args: Parameters<typeof getLivePosts>[0]): Promise<Post[]> {
   if (args.signal?.aborted) return [];
-  const [posts, catalog] = await Promise.all([getLivePosts(args), loadCatalog(args.providerContext, true)]);
-  return args.signal?.aborted ? [] : posts.map(post => withCatalogArtwork(post, catalog));
+  return withSelectedArtwork(getLivePosts(args), args.providerContext, args.signal);
 }
 
 export async function getSearchPosts(args: Parameters<typeof getLiveSearchPosts>[0]): Promise<Post[]> {
   if (args.signal?.aborted || !args.searchQuery?.trim()) return [];
-  const [posts, catalog] = await Promise.all([getLiveSearchPosts(args), loadCatalog(args.providerContext, true)]);
-  return args.signal?.aborted ? [] : posts.map(post => withCatalogArtwork(post, catalog));
+  return withSelectedArtwork(getLiveSearchPosts(args), args.providerContext, args.signal);
+}
+
+async function withSelectedArtwork(live: Promise<Post[]>, context: ProviderContext, signal?: AbortSignal) {
+  const [posts, quality] = await Promise.all([
+    live, readArtworkQuality(context), loadCatalog(context, true, {ids: [], cardsOnly: true}),
+  ]);
+  if (signal?.aborted || !posts.length) return [];
+  const catalog = await loadCatalog(context, true, {ids: posts.map(post => extractTitleId(post.link)), cardsOnly: true});
+  return signal?.aborted ? [] : posts.map(post => withCatalogArtwork(post, catalog, quality));
 }

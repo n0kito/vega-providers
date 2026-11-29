@@ -1,7 +1,3 @@
-import { ProviderContext, SettingsField } from "../types";
+import { artworkQualitySettings } from "./artworkQuality";
 
-export const getSettingsSchema = async ({
-  providerContext: _providerContext,
-}: {
-  providerContext: ProviderContext;
-}): Promise<SettingsField[]> => [];
+export const getSettingsSchema = async () => artworkQualitySettings();

@@ -209,7 +209,7 @@ export const getStream = async function ({
     }
 
     if (signal?.aborted) return [];
-    const catalog = await loadCatalog(providerContext);
+    const catalog = await loadCatalog(providerContext, false, {ids: [playback.titleId]});
     const hints = workHints(catalog, playback.titleId);
     const episode = catalogEpisodeHints(catalog, playback.titleId, playback.seasonNumber, hints?.ids)
       .find(item => item.episodeId === playback.episodeId);

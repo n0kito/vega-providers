@@ -527,6 +527,17 @@ Failed refreshes retain the last complete snapshot. A failed first download
 can be retried after a short cooldown. Playback still resolves the provider's
 live ID, using verified external coordinates only for the external fallback.
 
+The verified catalog is indexed in provider storage. Home opens the partitions
+for the cards it displays. Details and episodes open the selected title's
+partition. Existing downloaded copies migrate locally on first use after the
+provider update.
+
+In Vega's provider settings, StreamingUnity and StreamCenter each offer TMDB
+image size choices for posters, backgrounds, logos and episode thumbnails.
+Defaults are `w500`, `w1280`, `w300` and `w300` respectively. Refresh the page
+to see the new choice. StreamCenter applies these settings to its StreamingUnity
+routes.
+
 Run `npm run test:streamingunity:catalog` after building the provider bundles.
 The fixtures use the `zstd` command. Set `STREAMINGUNITY_TEST_RELEASE=1` to
 exercise the public release with the bundled provider.

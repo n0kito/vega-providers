@@ -536,6 +536,10 @@ export interface ProviderKvStore {
 }
 
 export type ProviderContext = {
+  Crypto?: {
+    digest?: (algorithm: "SHA-256", data: Uint8Array) => Promise<ArrayBuffer>;
+    digestStringAsync?: (algorithm: "SHA-256", data: string) => Promise<string>;
+  };
   /** Optional durable, dependency-aware metadata storage supplied by database builders. */
   metadataTasks?: {
     run: <T>(task: {source: string; kind: string; input: Record<string, unknown>;

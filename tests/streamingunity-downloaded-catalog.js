@@ -37,7 +37,7 @@ const source = {id: 12, name: "Serie live", slug: "serie", type: "tv", plot: "Tr
 const inertia = props => '<div id="app" data-page="' +
   JSON.stringify({props}).replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '"></div>';
 
-function fixture(name) {
+function fixture(name, image = poster(name)) {
   const tables = {};
   const table = (key, columns, rows) => { tables[key] = {columns: columns.split(","), rows}; };
   table("works", "id,active,replaced_by,title,original_title,type,year,age", [[1,1,null,"Serie locale",null,"tv",2020,16]]);
@@ -50,7 +50,9 @@ function fixture(name) {
   table("provider_episodes", "episode_id,title_id,source_season,source_episode,source_episode_id,available",
     [[2,"12",1,1,"55",1]]);
   table("episode_mappings", "episode_id,mappings", [[2,{tmdb:{method:"verified-override",id:33,season:0,episode:4}}]]);
-  table("artwork", "work_id,role,url,forced", [[1,"poster",poster(name),1]]);
+  table("artwork", "work_id,role,url,forced", [[1,"poster",image,1],
+    [1,"background_neutral","https://image.tmdb.org/t/p/original/background.jpg",1],
+    [1,"logo","https://image.tmdb.org/t/p/original/logo.svg",1]]);
   table("overrides", "kind,key,rule", [["episode","streamingunity:12",{tmdb:{
     id:33,episodes:{"1:1":{sourceTitle:"Originale",replacement:{title:"Titolo corretto",thumbnail:null}}},
   }}]]);
@@ -61,7 +63,7 @@ function fixture(name) {
   assert.equal(result.status, 0, result.stderr.toString());
   const compressed = result.stdout;
   const revision = sha(raw);
-  return {compressed, manifest: {...publicManifest, revision, snapshot: {...publicManifest.snapshot,
+  return {compressed, raw, manifest: {...publicManifest, revision, snapshot: {...publicManifest.snapshot,
     url: publicManifest.snapshot.url.replace(publicManifest.revision.slice(0,12), revision.slice(0,12)),
     bytes: compressed.length, sha256: sha(compressed), uncompressedBytes: raw.length}}};
 }
@@ -71,16 +73,23 @@ const args = {providerValue:"streamingunity",filter:"browse/trending?suCatalog=1
 const day = 24 * 60 * 60 * 1000;
 const activeKey = "streamingunity-catalog-v1:active";
 const turn = () => new Promise(resolve => setImmediate(resolve));
+async function until(predicate) {
+  for (let i = 0; i < 100; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail("Catalog operation did not reach its expected state");
+}
 
 function harness(initial = fixture("first"), store = new Map()) {
   let artifact = initial;
-  const calls = [];
+  const calls = [], reads = [], digests = [];
   const controls = {hold: undefined, corrupt: false, failWrite: false};
   function context() {
     return {
       getBaseUrl: async () => "https://streamingunity.test", commonHeaders: {}, cheerio,
       kvStore: {
-        get: async key => store.get(key),
+        get: async key => {reads.push(key);return store.get(key);},
         set: async (key, value) => {
           if (controls.failWrite && key === activeKey) throw new Error("storage full");
           assert.ok(JSON.stringify(value).length <= 1_000_000);
@@ -88,6 +97,18 @@ function harness(initial = fixture("first"), store = new Map()) {
         },
         keys: async () => [...store.keys()],
         delete: async key => store.delete(key),
+      },
+      Crypto: {
+        digest: async (algorithm, data) => {
+          assert.equal(algorithm, "SHA-256");
+          digests.push(data.length);
+          return Uint8Array.from(createHash("sha256").update(data).digest()).buffer;
+        },
+        digestStringAsync: async (algorithm, value) => {
+          assert.equal(algorithm, "SHA-256");
+          digests.push(value.length);
+          return sha(value);
+        },
       },
       axios: {get: async (url, options) => {
         calls.push(url);
@@ -113,7 +134,7 @@ function harness(initial = fixture("first"), store = new Map()) {
       }},
     };
   }
-  return {context,store,calls,controls,use(value) { artifact = value; }};
+  return {context,store,calls,reads,digests,controls,use(value) { artifact = value; }};
 }
 
 test("both Home catalogues wait for one verified download and reuse it on restart", async () => {
@@ -134,10 +155,15 @@ test("both Home catalogues wait for one verified download and reuse it on restar
     assert.equal(result[0].title, "Serie locale");
   }
   const persisted = h.store.get(activeKey);
-  assert.ok(persisted?.revision);
+  assert.equal(persisted?.storageVersion, 2);
+  assert.equal(h.digests.length, 2);
+  h.reads.length = 0;
   const later = await direct.getPosts({...args,providerContext:h.context()});
   assert.equal(later[0].image,poster("first"));
   assert.equal(h.calls.filter(url => url.endsWith("/index-manifest.json")).length,1);
+  assert.equal(h.digests.length, 2);
+  assert.ok(h.reads.some(key => /:c\d+:\d+$/.test(key)));
+  assert.ok(!h.reads.some(key => /:w\d+:\d+$/.test(key)));
 });
 
 test("old snapshot remains active across corrupt and interrupted updates; valid revisions replace it", async () => {
@@ -152,12 +178,41 @@ test("old snapshot remains active across corrupt and interrupted updates; valid 
     const ctx = h.context();
     const restored = await loadCatalog(ctx,true);
     assert.equal(workHints(restored,"12").artwork.poster,workHints(old,"12").artwork.poster);
-    for (let i = 0; i < 30; i++) await turn();
+    if (!failure) await until(() => h.store.get(activeKey).revision !== initial.revision);
+    else await new Promise(resolve => setTimeout(resolve, 50));
     if (failure) assert.equal(h.store.get(activeKey).revision,initial.revision);
     else assert.notEqual(h.store.get(activeKey).revision,initial.revision);
   }
   const replaced = await loadCatalog(h.context(),true);
   assert.equal(workHints(replaced,"12").artwork.poster,poster("second"));
+});
+
+test("migrates a verified v1 copy locally and exposes separate image quality settings", async () => {
+  const saved = fixture("legacy", "https://image.tmdb.org/t/p/original/poster.jpg");
+  const key = "streamingunity-catalog-v1:" + saved.manifest.revision + ":";
+  const h = harness(saved, new Map([
+    [activeKey, {revision:saved.manifest.revision,key,chunks:1,checkedAt:Date.now()}],
+    [key + "0", saved.raw.toString("utf8")],
+  ]));
+  const ctx = h.context();
+  const defaultPosts = await direct.getPosts({...args,providerContext:ctx});
+  assert.equal(defaultPosts[0].image,"https://image.tmdb.org/t/p/w500/poster.jpg");
+  assert.equal(h.calls.filter(url => url.endsWith(".json.zst")).length,0);
+  assert.equal(h.store.get(activeKey).storageVersion,2);
+  await until(() => !h.store.has(key + "0"));
+  const names = ["streamingunity", "streamcenter"];
+  for (const name of names) {
+    const schema = await moduleFor(name,"settings").getSettingsSchema({providerContext:ctx});
+    assert.deepEqual(schema.map(field=>field.defaultValue),["w500","w1280","w300","w300"]);
+  }
+  h.store.set("streamingunityArtworkQuality:poster","w780");
+  h.store.set("streamingunityArtworkQuality:background","w780");
+  const gold = await direct.getPosts({...args,providerContext:ctx});
+  assert.equal(gold[0].image,"https://image.tmdb.org/t/p/w780/poster.jpg");
+  const info = await directMeta.getMeta({link:gold[0].link,provider:"streamingunity",providerContext:ctx});
+  assert.equal(info.poster,gold[0].image);
+  assert.equal(info.background,"https://image.tmdb.org/t/p/w780/background.jpg");
+  assert.equal(info.logo,"https://image.tmdb.org/t/p/original/logo.svg");
 });
 
 test("a bad first download rejects Home rather than exposing the live poster", async () => {
@@ -205,7 +260,7 @@ test("the released Zstandard catalog works in the bundled Vega evaluator", {
   assert.ok((await direct.getPosts({...args,providerContext:ctx})).length);
   const index = await loadCatalog(ctx,true);
   assert.equal(index.titles.size,19367);
-  assert.ok(h.store.get(activeKey).chunks > 1);
+  assert.ok(Object.keys(h.store.get(activeKey).shards).length > 1);
   const restored = await loadCatalog(h.context(),true);
   assert.equal(restored.titles.size,index.titles.size);
   assert.equal(h.calls.filter(url => url.endsWith(".json.zst")).length,1);

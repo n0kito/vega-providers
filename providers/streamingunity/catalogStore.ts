@@ -1,14 +1,14 @@
-import { hash } from "fast-sha256";
-import { strFromU8, strToU8 } from "fflate";
-import { decompress } from "fzstd";
+import { strToU8 } from "fflate";
 import { ProviderContext, ProviderKvStore } from "../types";
 import { getProviderRuntimeCache } from "../animeunity/mappings/runtimeCache";
 import { CatalogIndex, parseCatalog } from "./catalogIndex";
+import { checksum, decodeCatalogUtf8, decompressCatalog, yieldToUi } from "./catalogProcessing";
+import { ACTIVE, CatalogSelection, Snapshot, SnapshotView, deleteSnapshot, readSnapshot, saveSnapshot,
+  validSnapshot } from "./catalogPersistence";
 
 const MANIFEST_URL = "https://raw.githubusercontent.com/n0kito/vega-providers/main/catalogs/streamingunity/index-manifest.json";
 const FORMAT = "vega-cinema-streamingunity-json-v1";
 const PREFIX = "streamingunity-catalog-v1:";
-const ACTIVE = PREFIX + "active";
 const RUNTIME = PREFIX + "runtime";
 const DAY = 24 * 60 * 60 * 1000;
 const RETRY = 5 * 60 * 1000;
@@ -22,14 +22,14 @@ type Manifest = {
   revision: string;
   snapshot: { url: string; bytes: number; sha256: string; uncompressedBytes: number };
 };
-type Active = { revision: string; key: string; chunks: number; checkedAt: number };
+type Legacy = { revision: string; key: string; chunks: number; checkedAt: number };
 type State = {
-  catalog?: CatalogIndex; active?: Active; nextCheck: number;
-  restoring?: Promise<void>; pending?: Promise<CatalogIndex>;
+  view?: SnapshotView;
+  nextCheck: number;
+  restoring?: Promise<void>;
+  pending?: Promise<SnapshotView>;
 };
 
-const checksum = (data: Uint8Array) =>
-  Array.from(hash(data), byte => byte.toString(16).padStart(2, "0")).join("");
 const validSize = (value: number, max: number) => Number.isSafeInteger(value) && value > 0 && value <= max;
 
 function parseManifest(value: unknown): Manifest {
@@ -46,91 +46,93 @@ function parseManifest(value: unknown): Manifest {
   return manifest;
 }
 
-function validActive(value: Active | undefined): value is Active {
+function validLegacy(value: Legacy | undefined): value is Legacy {
   return !!value && HASH.test(value.revision) && value.key === PREFIX + value.revision + ":" &&
     validSize(value.chunks, Math.ceil(MAX_JSON_BYTES / CHUNK_SIZE)) && Number.isFinite(value.checkedAt);
 }
 
-async function restore(store: ProviderKvStore, state: State) {
-  const active = await store.get<Active>(ACTIVE);
-  if (!validActive(active)) return;
+async function restore(context: ProviderContext, state: State) {
+  const store = context.kvStore;
+  const saved = await store.get<Snapshot | Legacy>(ACTIVE);
+  if (validSnapshot(saved as Snapshot)) {
+    const active = saved as Snapshot;
+    state.view = {active, reads: new Map(), readers: 0};
+    state.nextCheck = active.checkedAt + DAY;
+    return;
+  }
+  const legacy = saved as Legacy | undefined;
+  if (!validLegacy(legacy)) return;
   const chunks: string[] = [];
-  for (let index = 0; index < active.chunks; index++) {
-    const chunk = await store.get<string>(active.key + index);
+  for (let index = 0; index < legacy.chunks; index++) {
+    const chunk = await store.get<string>(legacy.key + index);
     if (typeof chunk !== "string" || !validSize(chunk.length, CHUNK_SIZE)) return;
     chunks.push(chunk);
+    if (index % 8 === 7) await yieldToUi();
   }
   const json = chunks.join("");
-  if (checksum(strToU8(json)) !== active.revision) return;
-  state.catalog = parseCatalog(json);
-  state.active = active;
+  const digest = context.Crypto?.digestStringAsync
+    ? await context.Crypto.digestStringAsync("SHA-256", json)
+    : await checksum(context, strToU8(json));
+  if (digest !== legacy.revision) return;
+  const active = await saveSnapshot(store, await parseCatalog(json), legacy.revision, legacy.checkedAt);
+  state.view = {active, reads: new Map(), readers: 0};
   state.nextCheck = active.checkedAt + DAY;
+  void removeLegacy(store, legacy).catch(() => {});
 }
 
-async function save(store: ProviderKvStore, json: string, revision: string): Promise<Active> {
-  const key = PREFIX + revision + ":";
-  let chunks = 0;
-  try {
-    for (let start = 0; start < json.length;) {
-      let end = Math.min(start + CHUNK_SIZE, json.length);
-      // Keep surrogate pairs together so storage can round-trip each UTF-8 chunk.
-      if (end < json.length && /[\uD800-\uDBFF]/.test(json[end - 1])) end--;
-      await store.set(key + chunks++, json.slice(start, end));
-      start = end;
-    }
-    const active = { revision, key, chunks, checkedAt: Date.now() };
-    await store.set(ACTIVE, active);
-    return active;
-  } catch (error) {
-    void removeSnapshot(store, {key, chunks}).catch(() => {});
-    throw error;
+async function removeLegacy(store: ProviderKvStore, legacy: Legacy) {
+  if ((await store.get<Legacy>(ACTIVE))?.key === legacy.key) return;
+  for (let i = 0; i < legacy.chunks; i++) {
+    await store.delete(legacy.key + i);
+    if (i % 8 === 7) await yieldToUi();
   }
 }
 
-async function removeSnapshot(store: ProviderKvStore, snapshot: Pick<Active, "key" | "chunks">) {
-  if ((await store.get<Active>(ACTIVE))?.key === snapshot.key) return;
-  for (let index = 0; index < snapshot.chunks; index++) await store.delete(snapshot.key + index);
-}
-
-async function refresh(context: ProviderContext, state: State): Promise<CatalogIndex> {
+async function refresh(context: ProviderContext, state: State): Promise<SnapshotView> {
   const manifest = parseManifest((await context.axios.get(MANIFEST_URL, { timeout: 12_000 })).data);
-  if (state.catalog && state.active?.revision === manifest.revision) {
-    const active = { ...state.active, checkedAt: Date.now() };
+  const previous = state.view;
+  if (previous?.active.revision === manifest.revision) {
+    const active = { ...previous.active, checkedAt: Date.now() };
     await context.kvStore.set(ACTIVE, active);
-    state.active = active;
+    previous.active = active;
     state.nextCheck = active.checkedAt + DAY;
-    return state.catalog;
+    return previous;
   }
 
   const response = await context.axios.get(manifest.snapshot.url, {
     responseType: "arraybuffer", timeout: 60_000, maxContentLength: MAX_ARCHIVE_BYTES,
   });
   const bytes = new Uint8Array(response.data);
-  if (bytes.length !== manifest.snapshot.bytes || checksum(bytes) !== manifest.snapshot.sha256) {
+  if (bytes.length !== manifest.snapshot.bytes || await checksum(context, bytes) !== manifest.snapshot.sha256) {
     throw new Error("Invalid compressed StreamingUnity catalog");
   }
-  const raw = decompress(bytes, new Uint8Array(manifest.snapshot.uncompressedBytes));
-  if (raw.length !== manifest.snapshot.uncompressedBytes || checksum(raw) !== manifest.revision) {
+  const raw = await decompressCatalog(bytes, manifest.snapshot.uncompressedBytes);
+  if (await checksum(context, raw) !== manifest.revision) {
     throw new Error("Invalid decompressed StreamingUnity catalog");
   }
-  const json = strFromU8(raw);
-  const catalog = parseCatalog(json);
-  const previous = state.active;
-  const active = await save(context.kvStore, json, manifest.revision);
-  state.catalog = catalog;
-  state.active = active;
+  const json = await decodeCatalogUtf8(raw);
+  await yieldToUi();
+  const catalog = await parseCatalog(json);
+  const active = await saveSnapshot(context.kvStore, catalog, manifest.revision, Date.now());
+  const view: SnapshotView = {active, reads: new Map(), readers: 0};
+  state.view = view;
   state.nextCheck = active.checkedAt + DAY;
-  if (previous) void removeSnapshot(context.kvStore, previous).catch(() => {});
-  return catalog;
+  if (previous) {
+    previous.retired = true;
+    if (!previous.readers) void deleteSnapshot(context.kvStore, previous.active).catch(() => {});
+  }
+  return view;
 }
 
-export async function loadCatalog(context: ProviderContext, required = false): Promise<CatalogIndex | undefined> {
+export async function loadCatalog(context: ProviderContext, required = false,
+  selection?: CatalogSelection): Promise<CatalogIndex | undefined> {
   if (context.metadataTasks || !context.kvStore?.get || !context.kvStore?.set) return;
+  if (selection && !selection.ids.length && !required) return;
   const cache = getProviderRuntimeCache(context);
   let state = cache.get(RUNTIME) as State | undefined;
   if (!state) {
     state = { nextCheck: 0 };
-    state.restoring = restore(context.kvStore, state).catch(() => {});
+    state.restoring = restore(context, state).catch(() => {});
     cache.set(RUNTIME, state);
   }
   const current = state;
@@ -145,14 +147,22 @@ export async function loadCatalog(context: ProviderContext, required = false): P
     }).finally(() => { current.pending = undefined; });
     void current.pending.catch(() => {});
   }
-  if (current.catalog) return current.catalog;
+  let view: SnapshotView | undefined;
   try {
-    const result = await current.pending;
-    if (!result && required) throw new Error("StreamingUnity catalog temporarily unavailable");
-    return result;
+    view = current.view ?? await current.pending;
+    if (!view) throw new Error("StreamingUnity catalog temporarily unavailable");
+    view.readers++;
+    return await readSnapshot(context.kvStore, view, selection);
   } catch (error) {
-    if (current.catalog) return current.catalog;
+    if (view && current.view === view) {
+      current.view = undefined;
+      current.nextCheck = 0;
+    }
     if (required) throw error;
     return undefined;
+  } finally {
+    if (view && --view.readers === 0 && view.retired) {
+      void deleteSnapshot(context.kvStore, view.active).catch(() => {});
+    }
   }
 }
