@@ -1,5 +1,9 @@
 import { Info, Link, ProviderContext } from "../types";
-import { artworkUrl, readTitlePage } from "./pageData";
+import { TmdbArtworkField } from "../animeunity/tmdb/types";
+import { fillCardPosters } from "./cardArtwork";
+import { artworkFields, readTitleIdentity, resolveArtwork, resolveMissingIds, TitleIdentity } from "./artworkFallbacks";
+import { fillEpisodeFields, fillInfoFields } from "./metadataFallbacks";
+import { artworkUrl, readTitlePage, records, titleUrl } from "./pageData";
 import { structuredRelated, structuredSeasonLinks, titleMetadata } from "./titleMetadata";
 import { REQUEST_TIMEOUT } from "./utils/constants";
 import { resolveBaseUrl, resolveContentPageUrl, resolveUrl, responsePageUrl } from "./utils/url";
@@ -436,32 +440,93 @@ const extractRelatedItems = (
   return related.length > 0 ? related : undefined;
 };
 
+async function loadTitle(link: string, context: ProviderContext) {
+  const {axios, cheerio, commonHeaders} = context;
+  const baseUrl = await resolveBaseUrl(context);
+  const requestedUrl = resolveContentPageUrl(link, baseUrl);
+  const res = await axios.get(requestedUrl, {
+    headers: {...commonHeaders, Referer: `${baseUrl}/`},
+    timeout: REQUEST_TIMEOUT,
+  });
+  const html = res.data || "";
+  const $ = cheerio.load(html);
+  const pageUrl = responsePageUrl(res, requestedUrl);
+  const page = readTitlePage($, pageUrl);
+  return {$, html, pageUrl, page, metadata: page && titleMetadata(page, pageUrl)};
+}
+
+function providerArtwork({$, pageUrl, metadata}: Awaited<ReturnType<typeof loadTitle>>) {
+  const poster = $(".movie_entry-poster").first();
+  const layer = $(".player .layer-image").first();
+  return {
+    poster: metadata?.poster || artworkUrl(poster.attr("data-src") || poster.attr("src"), pageUrl),
+    background: metadata?.background || artworkUrl(layer.attr("data-src") || layer.attr("data-bg") || layer.attr("src"), pageUrl),
+    logo: metadata?.logo,
+  };
+}
+
+export const getArtwork = async function ({
+  link, providerContext, fields = ["poster"], failedUrls = [],
+}: {
+  link: string;
+  providerContext: ProviderContext;
+  fields?: TmdbArtworkField[];
+  failedUrls?: string[];
+}): Promise<Partial<Record<TmdbArtworkField, string>> & {resolved?: boolean}> {
+  try {
+    const source = await loadTitle(link, providerContext);
+    const identity = source.page ? readTitleIdentity(source.page.item) : {
+      type: /\/serie-tv\//i.test(source.pageUrl) ? "series" as const : "movie" as const,
+    };
+    const candidates = await resolveArtwork(providerContext, identity, providerArtwork(source), fields, failedUrls);
+    const result: Partial<Record<TmdbArtworkField, string>> = {};
+    for (const field of fields) {
+      const candidate = candidates[field]?.[0];
+      if (candidate) result[field] = candidate.url;
+    }
+    return {...result, resolved: true};
+  } catch {
+    return {};
+  }
+};
+
+export const getEpisodeThumbnail = async function ({
+  link, seasonNumber, episodeNumber, providerContext, failedUrls = [],
+}: {
+  link: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  providerContext: ProviderContext;
+  failedUrls?: string[];
+}): Promise<{thumbnail?: string}> {
+  try {
+    const {page, pageUrl} = await loadTitle(link, providerContext);
+    if (!page || page.kind !== "series") return {};
+    const season = structuredSeasonLinks(page, pageUrl).find(item => item.seasonNumber === seasonNumber);
+    const episode = season?.directLinks?.find(item => item.episodeNumber === episodeNumber);
+    if (!season || !episode) return {};
+    const [resolved] = await fillEpisodeFields(providerContext, {...readTitleIdentity(page.item), type: "series"},
+      [{...season, directLinks: [episode]}], undefined, failedUrls);
+    return {thumbnail: resolved?.directLinks?.[0]?.thumbnail};
+  } catch {
+    return {};
+  }
+};
+
 export const getMeta = async function ({
   link,
   providerContext,
+  purpose = "full",
 }: {
   link: string;
   provider: string;
   providerContext: ProviderContext;
+  purpose?: "full" | "hero";
 }): Promise<Info> {
   try {
-    const { axios, cheerio, commonHeaders } = providerContext;
-    const baseUrl = await resolveBaseUrl(providerContext);
-    const requestedUrl = resolveContentPageUrl(link, baseUrl);
-
-    const res = await axios.get(requestedUrl, {
-      headers: {
-        ...commonHeaders,
-        Referer: `${baseUrl}/`,
-      },
-      timeout: REQUEST_TIMEOUT,
-    });
-
-    const html = res.data || "";
-    const $ = cheerio.load(html);
-    const pageUrl = responsePageUrl(res, requestedUrl);
-    const page = readTitlePage($, pageUrl);
-    const metadata = page && titleMetadata(page, pageUrl);
+    const source = await loadTitle(link, providerContext);
+    const {$, html, pageUrl, page, metadata} = source;
+    const localArtwork = providerArtwork(source);
 
     const title =
       metadata?.title ||
@@ -470,15 +535,6 @@ export const getMeta = async function ({
       $("h1").first().text().trim() ||
       "";
 
-    const posterRaw =
-      $(".movie_entry-poster").attr("data-src") ||
-      $(".movie_entry-poster").attr("src") ||
-      "";
-    const backgroundRaw =
-      $(".player .layer-image").first().attr("data-src") ||
-      $(".player .layer-image").first().attr("data-bg") ||
-      $(".player .layer-image").first().attr("src") ||
-      "";
 
     const jsonLdEntries = extractJsonLdBlocks(html);
     const jsonLd = pickJsonLd(jsonLdEntries);
@@ -509,12 +565,9 @@ export const getMeta = async function ({
     const jsonLdImages = jsonLd ? extractJsonLdTextList(jsonLd.image) : [];
 
     const image =
-      metadata?.poster ||
-      artworkUrl(posterRaw, pageUrl) ||
+      localArtwork.poster ||
       (!page ? artworkUrl(jsonLdImages[0], pageUrl) : "") ||
       "";
-    const background =
-      metadata?.background || artworkUrl(backgroundRaw, pageUrl) || undefined;
 
     const synopsis =
       metadata?.synopsis || cleanText($(".movie_entry-plot").text() || "") || jsonLdDescription;
@@ -534,8 +587,6 @@ export const getMeta = async function ({
     if (genres.length === 0 && jsonLdGenres.length > 0) {
       genres = jsonLdGenres;
     }
-    const tagKeys = buildTagKeys(genres);
-    const tags = genres.length > 0 ? genres : undefined;
     const castRaw = extractDetailValue($, "Cast");
     const cast = metadata?.cast || (castRaw
       ? castRaw
@@ -546,6 +597,12 @@ export const getMeta = async function ({
 
     const isSeries = page ? page.kind === "series" :
       $(".series-select").length > 0 || /\/serie-tv\//i.test(pageUrl);
+    const identity: TitleIdentity = {
+      ...(page ? readTitleIdentity(page.item) : {}),
+      type: isSeries ? "series" : "movie",
+      imdbId: imdbId || undefined,
+    };
+    const ids = resolveMissingIds(providerContext, identity);
 
     const currentRelated = page && structuredRelated(page, pageUrl);
     const related = currentRelated?.length ? currentRelated : extractRelatedItems($, pageUrl);
@@ -608,38 +665,53 @@ export const getMeta = async function ({
       linkList = [movieLink];
     }
 
+    const relatedIdentities = new Map<string, TitleIdentity>();
+    for (const section of page?.related || []) {
+      for (const item of records(section.items)) {
+        const relatedUrl = titleUrl(item, pageUrl);
+        if (relatedUrl) relatedIdentities.set(relatedUrl, readTitleIdentity(item));
+      }
+    }
+    const [fields, candidates, seasons, relatedWithPosters] = await Promise.all([
+      fillInfoFields(providerContext, identity, {
+        title, synopsis, year: yearRaw || undefined, runtime, rating, genres, cast, trailers: metadata?.trailers,
+      }, ids),
+      resolveArtwork(providerContext, identity, {...localArtwork, poster: image}, artworkFields, [], ids),
+      isSeries && purpose === "full" ? fillEpisodeFields(providerContext, identity, linkList, ids) : linkList,
+      related?.length && purpose === "full" ? fillCardPosters(related, providerContext, relatedIdentities) : related,
+    ]);
+    const poster = candidates.poster?.[0];
+    const backdrop = candidates.background?.[0];
+    const logo = candidates.logo?.[0];
+    const tags = fields.genres?.length ? fields.genres : undefined;
+    const tagKeys = buildTagKeys(tags || []);
+
     return {
-      title,
-      synopsis,
-      image,
-      background,
-      poster: image || undefined,
-      logo: metadata?.logo || undefined,
-      trailers: metadata?.trailers,
+      ...fields,
+      image: poster?.url || "",
+      background: backdrop?.url,
+      poster: poster?.url,
+      logo: logo?.url,
       age: metadata?.age,
       studio: metadata?.studio,
       imdbId,
-      year: yearRaw || undefined,
-      runtime: runtime || undefined,
       country: country || undefined,
       director: director || undefined,
-      type: isSeries ? "series" : "movie",
-      rating,
-      genres,
+      type: identity.type,
       tags,
       tagKeys: Object.keys(tagKeys).length > 0 ? tagKeys : undefined,
-      cast,
       episodesCount,
       extra: {
         ...(metadata ? {ids: metadata.ids, altadefinizione: metadata.providerMetadata} : {}),
         artworkSources: {
-          poster: image ? "provider" : undefined,
-          background: background ? "provider" : undefined,
-          logo: metadata?.logo ? "provider" : undefined,
+          poster: poster?.source,
+          background: backdrop?.source,
+          logo: logo?.source,
         },
+        artworkCandidates: candidates,
       },
-      related,
-      linkList,
+      related: relatedWithPosters,
+      linkList: seasons,
     };
   } catch (err) {
     console.error("altadefinizionez meta error", err);

@@ -446,15 +446,7 @@ export interface Link {
   availabilityDate?: string;
   availabilityPrecision?: "day" | "year" | "unknown";
   episodesLink?: string;
-  directLinks?: {
-    title: string;
-    titleKey?: string;
-    titleParams?: I18nParams;
-    episodeNumber?: number;
-    seasonNumber?: number;
-    link: string;
-    type?: "movie" | "series";
-  }[];
+  directLinks?: (EpisodeLink & {type?: "movie" | "series"})[];
 }
 
 // catalog

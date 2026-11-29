@@ -1,4 +1,6 @@
 import { Post, ProviderContext } from "../types";
+import { fillCardPosters } from "./cardArtwork";
+import { readTitleIdentity, TitleIdentity } from "./artworkFallbacks";
 import {
   ARCHIVE_GENRES,
   normalizeArchiveCountry,
@@ -100,11 +102,13 @@ export async function archivePosts(args: {
   if (!result) return undefined;
   const {payload, base} = result;
   const seen = new Set<string>();
-  return records(payload.items).flatMap(item => {
+  const identities = new Map<string, TitleIdentity>();
+  const posts = records(payload.items).flatMap(item => {
     const link = titleUrl(item, base);
     const title = stringValue(item.title);
     if (!link || !title || seen.has(link)) return [];
     seen.add(link);
+    identities.set(link, readTitleIdentity(item));
     const season = integer(item.season);
     const episode = integer(item.episode);
     return [{
@@ -115,4 +119,5 @@ export async function archivePosts(args: {
       episodeLabel: season !== undefined && episode !== undefined ? `${season}x${episode}` : undefined,
     }];
   });
+  return fillCardPosters(posts, providerContext, identities, signal);
 }

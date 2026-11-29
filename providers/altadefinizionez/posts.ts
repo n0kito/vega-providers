@@ -1,5 +1,7 @@
 import { Post, ProviderContext } from "../types";
 import { archivePosts, archiveQuery } from "./archive";
+import { fillCardPosters } from "./cardArtwork";
+import { readTitleIdentity, TitleIdentity } from "./artworkFallbacks";
 import { artworkUrl, readPageProps, records, titleId } from "./pageData";
 import { REQUEST_TIMEOUT } from "./utils/constants";
 import { isModernAltadefinizione, resolveBaseUrl, resolveUrl, responsePageUrl } from "./utils/url";
@@ -320,8 +322,12 @@ const addPost = (
   seen: Set<string>,
   post: Post
 ): void => {
-  if (!post.title || !post.link || !post.image) return;
-  if (seen.has(post.link)) return;
+  if (!post.title || !post.link) return;
+  if (seen.has(post.link)) {
+    const existing = post.image && posts.find(item => item.link === post.link);
+    if (existing && !existing.image) existing.image = post.image;
+    return;
+  }
   posts.push(post);
   seen.add(post.link);
 };
@@ -496,17 +502,27 @@ const fetchTrendingPosts = async ({
   const $ = cheerio.load(html || "");
   const pageUrl = responsePageUrl(res, baseUrl);
   const posters = new Map<number, string>();
+  const byId = new Map<number, TitleIdentity>();
   for (const props of readPageProps($)) {
     for (const item of records(props.items)) {
       const id = item.legacyId ?? item.id;
       const poster = artworkUrl(item.posterUrl, pageUrl);
-      if (typeof id === "number" && poster) posters.set(id, poster);
+      if (typeof id === "number") {
+        byId.set(id, readTitleIdentity(item));
+        if (poster) posters.set(id, poster);
+      }
     }
   }
   const posts: Post[] = [];
   const seen = new Set<string>();
   parseTrendingPosts($, pageUrl, posts, seen, posters);
-  return posts;
+  const identities = new Map<string, TitleIdentity>();
+  for (const post of posts) {
+    const id = titleId(new URL(post.link).pathname);
+    const identity = id === undefined ? undefined : byId.get(id);
+    if (identity) identities.set(post.link, identity);
+  }
+  return fillCardPosters(posts, providerContext, identities, signal);
 };
 
 const isTrendingFilter = (filter: string): boolean =>
@@ -634,12 +650,13 @@ export const getPosts = async function ({
     }
 
     if (parsedFilter.random && isArchiveFilter(normalizedFilter)) {
-      return await fetchRandomArchivePosts({
+      const posts = await fetchRandomArchivePosts({
         baseUrl,
         filter: normalizedFilter,
         providerContext,
         signal,
       });
+      return await fillCardPosters(posts, providerContext, undefined, signal);
     }
 
     const result = await fetchPostsPage({
@@ -649,7 +666,7 @@ export const getPosts = async function ({
       providerContext,
       signal,
     });
-    return result.posts;
+    return await fillCardPosters(result.posts, providerContext, undefined, signal);
   } catch (err) {
     console.error("altadefinizionez posts error", err);
     return [];
@@ -686,7 +703,8 @@ export const getSearchPosts = async function ({
         timeout: REQUEST_TIMEOUT,
         signal,
       });
-      return parsePostsFromHtml(String(res.data ?? ""), responsePageUrl(res, url), cheerio);
+      const results = parsePostsFromHtml(String(res.data ?? ""), responsePageUrl(res, url), cheerio);
+      return await fillCardPosters(results, providerContext, undefined, signal);
     }
     const body = `do=search&subaction=search&story=${encodeURIComponent(
       normalized
@@ -702,11 +720,12 @@ export const getSearchPosts = async function ({
       signal,
     });
 
-    return parsePostsFromHtml(
+    const results = parsePostsFromHtml(
       typeof res.data === "string" ? res.data : String(res.data ?? ""),
       responsePageUrl(res, baseUrl),
       cheerio
     );
+    return await fillCardPosters(results, providerContext, undefined, signal);
   } catch (err) {
     console.error("altadefinizionez search error", err);
     return [];

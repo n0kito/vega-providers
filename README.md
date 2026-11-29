@@ -208,6 +208,16 @@ then the provider candidate; Vega inserts Cinemeta before the provider logo.
 The returned `extra.artworkSources` value always identifies the selected URL,
 while `extra.artworkCandidates` preserves every available ordered fallback.
 
+AltadefinizioneZ keeps its own poster, background and logo as the first choice.
+Missing artwork uses TMDB's StreamingUnity language priorities and then TVDB.
+This applies to title details and Hero, and missing card posters are resolved in
+catalog, search, trending and related results. Consumers can call `getArtwork`
+with `failedUrls` after an image-load error. Title fields and episode metadata
+are filled only where missing. TMDB supplies title fields, TVDB can supply
+title and synopsis, and Cinemeta can supply runtime or YouTube trailers after
+TMDB. Episodes use TMDB and then TVDB for title, synopsis and thumbnail.
+`getEpisodeThumbnail` resolves an alternative after an episode image fails.
+
 The reusable resolver still supports complete title metadata on demand by
 calling `resolveTmdbMediaMetadata` with `includeExtended: true`. Season artwork
 and episode lists are loaded only when that season is requested, and all TMDB

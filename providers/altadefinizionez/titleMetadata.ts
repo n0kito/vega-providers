@@ -1,4 +1,5 @@
 import { Info, Link } from "../types";
+import { readTitleIdentity } from "./artworkFallbacks";
 import { artworkUrl, integer, readTitlePage, records, stringValue, titleUrl } from "./pageData";
 
 type TitlePage = NonNullable<ReturnType<typeof readTitlePage>>;
@@ -66,11 +67,8 @@ export function titleMetadata(page: TitlePage, pageUrl: string) {
     const values = strings(item[key]);
     return values.length ? values : undefined;
   };
-  const imdbId = read("imdbId");
-  const tmdbId = integer(item.tmdbId);
-  const tvdbId = integer(item.tvdbId);
+  const {imdbId: imdb, tmdbId, tvdbId} = readTitleIdentity(item);
   const wikidataId = read("wikidataId");
-  const imdb = imdbId && /^tt\d+$/i.test(imdbId) ? imdbId : undefined;
   const cast = read("cast")?.split(/,(?![^()]*\))/).map(name => name.trim()).filter(Boolean);
   const trailers = new Set<string>();
   const addTrailer = (key: unknown) => {

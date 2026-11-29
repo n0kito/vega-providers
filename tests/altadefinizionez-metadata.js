@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const cheerio = require("cheerio");
 const {getPosts, getSearchPosts} = require("../dist/altadefinizionez/posts.js");
-const {getMeta} = require("../dist/altadefinizionez/meta.js");
+const {getMeta, getArtwork, getEpisodeThumbnail} = require("../dist/altadefinizionez/meta.js");
 
 const base = "https://altadefinizionex.stream";
 const page = `${base}/serie-tv/42-example-streaming.html`;
@@ -65,6 +65,151 @@ const context = {
   commonHeaders: {},
 };
 
+function fallbackContext({complete = false, tmdbTrailer = false, tmdbRuntime = false, withKey = true,
+  missingPlot = false, tmdbPlot} = {}) {
+  const calls = [];
+  const local = {
+    ...item, imdbRating: "8.4", ...(complete ? {} : {logoUrl: "", durationMin: 0, trailerKey: ""}),
+    ...(missingPlot ? {plot: ""} : {}),
+  };
+  const noPoster = {...related, posterUrl: "", tmdbId: 13};
+  const still = props.seasons[0].episodes[0].still;
+  const detail = flight({item: local, related: [{items: [noPoster]}], seasons: [{number: 3, episodes: [
+    {number: 1, title: "Sito episodio 1", plot: "Sito trama", still},
+    {number: 2, title: "Sito episodio 2"},
+    {number: 3, plot: "Sito trama 3"},
+  ]}]});
+  const tvdbThumb = "https://artworks.thetvdb.com/banners/v4/episode/333/thumb.jpg";
+  const tvdbBackdrop = "https://artworks.thetvdb.com/banners/v4/series/34/backgrounds/en.jpg";
+  const providerContext = {
+    ...context,
+    kvStore: {get: async key => withKey && key === "tmdbApiKey" ? "test-api-key" : undefined},
+    axios: {get: async (url, options) => {
+      calls.push(url);
+      const {hostname, pathname} = new URL(url);
+      if (hostname === "altadefinizionex.stream") {
+        if (pathname === "/api/v1/web/archive") return {data: {items: [local, noPoster]}};
+        if (pathname === "/titles/42-example.html") return {data: detail};
+        if (pathname === "/titles/43-related.html") return {data: flight({item: noPoster})};
+        if (pathname === "/") return {data: `<div id="trending"><div class="swiper-slide"><div class="movie-poster">
+          <a href="/titles/43-related.html" title="Related"></a></div></div></div>${flight({items: [noPoster]})}`};
+      }
+      if (hostname === "api.themoviedb.org") {
+        if (pathname === "/3/tv/12") return {data: {id: 12, name: "TMDB title", original_language: "en",
+          episode_run_time: tmdbRuntime ? [41] : []}};
+        if (pathname === "/3/tv/12/translations") return {data: {translations: tmdbPlot ? [
+          {iso_639_1: "it", iso_3166_1: "IT", data: {name: "TMDB title", overview: tmdbPlot}},
+        ] : []}};
+        if (pathname === "/3/movie/13") return {data: {id: 13, original_language: "en"}};
+        if (pathname === "/3/tv/12/images") return {data: {logos: [
+          {file_path: "/english-logo.png", iso_639_1: "en"},
+          {file_path: "/italian-logo.png", iso_639_1: "it"},
+        ]}};
+        if (pathname === "/3/movie/13/images") return {data: {posters: [{file_path: "/related.jpg", iso_639_1: "it"}]}};
+        if (pathname === "/3/tv/12/videos" && tmdbTrailer && options.params.language === "it-IT") {
+          return {data: {results: [{site: "YouTube", type: "Trailer", key: "TMDBtest123"}]}};
+        }
+        if (pathname === "/3/tv/12/season/3") return {data: {episodes: [
+          {episode_number: 1, name: "TMDB episode 1", overview: "TMDB plot 1", still_path: "/episode-1.jpg"},
+          {episode_number: 2, name: "TMDB episode 2", overview: "TMDB plot 2", still_path: "/episode-2.jpg"},
+        ]}};
+      }
+      if (hostname === "www.themoviedb.org" && pathname === "/tv/12/images/logos" &&
+          new URL(url).searchParams.get("language") === "it-IT") {
+        return {data: `The Movie Database<li class="card" data-image-id="logo"><div class="image_content">
+          <a href="https://image.tmdb.org/t/p/original/web-logo.png"><img src="https://image.tmdb.org/t/p/w500/web-logo.png"></a>
+          </div><input data-language="it"></li>`};
+      }
+      if (hostname === "www.thetvdb.com") {
+        if (pathname === "/") return {data: `TheTVDB<a href="/series/example/edit">Edit</a>
+          <div class="change_translation_text" data-language="ita" data-title="TVDB title"><p>TVDB plot</p></div>
+          <div id="artwork-backgrounds"><a class="lightbox" rel="artwork_backgrounds" data-id="tvdb-bg" href="${tvdbBackdrop}"></a></div>`,
+          request: {responseURL: "https://www.thetvdb.com/series/example"}};
+        if (pathname === "/artwork/tvdb-bg") return {data: `TheTVDB<ul>
+          <li class="list-group-item clearfix"><strong>Language</strong><span>English</span></li></ul>
+          <img src="${tvdbBackdrop}">`};
+        if (pathname === "/series/example/seasons/official/3") return {data: `TheTVDB
+          <a href="/episodes/111">1</a><a href="/episodes/222">2</a><a href="/episodes/333">3</a>`};
+        if (pathname === "/episodes/333") return {data: `TheTVDB
+          <div class="change_translation_text" data-language="eng" data-title="TVDB episode 3"><p>TVDB plot 3</p></div>
+          <img src="${tvdbThumb}">`};
+      }
+      if (hostname === "v3-cinemeta.strem.io") return {data: {meta: {
+        runtime: "56 min", trailers: [{source: "CMETAtest12"}], name: "Do not replace the provider title",
+      }}};
+      throw new Error(`Unexpected request ${url}`);
+    }},
+  };
+  return {calls, providerContext, tvdbThumb, tvdbBackdrop};
+}
+
+async function checkExternalFallbacks() {
+  const {calls, providerContext, tvdbThumb} = fallbackContext();
+  const args = {providerContext, link: savedLink, provider: "altadefinizionez"};
+  const info = await getMeta(args);
+  assert.equal(info.title, item.title);
+  assert.equal(info.synopsis, item.plot);
+  assert.equal(info.poster, "https://image.tmdb.org/t/p/w500/poster.jpg");
+  assert.equal(info.background, "https://image.tmdb.org/t/p/w1280/backdrop.jpg");
+  assert.equal(info.logo, "https://image.tmdb.org/t/p/original/italian-logo.png");
+  assert.deepEqual(info.extra.artworkSources, {poster: "provider", background: "provider", logo: "tmdb"});
+  assert.equal(info.runtime, "56 min");
+  assert.deepEqual(info.trailers, ["https://www.youtube.com/watch?v=CMETAtest12"]);
+  const [one, two, three] = info.linkList[0].directLinks;
+  assert.equal(one.title, "Sito episodio 1");
+  assert.equal(one.thumbnail, "https://image.tmdb.org/t/p/w780/still.jpg");
+  assert.equal(two.title, "Sito episodio 2");
+  assert.equal(two.synopsis, "TMDB plot 2");
+  assert.match(two.thumbnail, /episode-2\.jpg$/);
+  assert.equal(three.title, "TVDB episode 3");
+  assert.equal(three.titleKey, undefined);
+  assert.equal(three.synopsis, "Sito trama 3");
+  assert.equal(three.thumbnail, tvdbThumb);
+
+  const listArgs = {...args, providerValue: args.provider, signal, page: 1};
+  const [archive, search, trending] = await Promise.all([
+    getPosts({...listArgs, filter: "catalog/all"}),
+    getSearchPosts({...listArgs, searchQuery: "Related"}),
+    getPosts({...listArgs, filter: "trending"}),
+  ]);
+  for (const cards of [archive, search, trending, info.related]) {
+    assert.equal(cards.find(card => card.title === "Related")?.image, "https://image.tmdb.org/t/p/original/related.jpg");
+  }
+  assert.equal(calls.filter(url => url.endsWith("/titles/43-related.html")).length, 1);
+
+  const style = fallbackContext({complete: true});
+  const styleArgs = {...args, providerContext: style.providerContext};
+  const hero = await getMeta({...styleArgs, purpose: "hero"});
+  assert.equal(hero.logo, "https://image.tmdb.org/t/p/w500/logo.png");
+  assert.equal(hero.runtime, "45 min");
+  assert(!style.calls.some(url => new URL(url).hostname !== "altadefinizionex.stream"));
+  const repaired = await getArtwork({...styleArgs, fields: ["logo"], failedUrls: [hero.logo, info.logo]});
+  assert.equal(repaired.logo, "https://image.tmdb.org/t/p/original/english-logo.png");
+  const repairedBackground = await getArtwork({...styleArgs, fields: ["background"], failedUrls: [hero.background]});
+  assert.equal(repairedBackground.background, style.tvdbBackdrop);
+  const thumb = await getEpisodeThumbnail({...styleArgs, seasonNumber: 3, episodeNumber: 1, failedUrls: [one.thumbnail]});
+  assert.match(thumb.thumbnail, /episode-1\.jpg$/);
+
+  const tmdb = fallbackContext({tmdbTrailer: true, tmdbRuntime: true});
+  const tmdbInfo = await getMeta({...args, providerContext: tmdb.providerContext, purpose: "hero"});
+  assert.equal(tmdbInfo.runtime, "41m");
+  assert.deepEqual(tmdbInfo.trailers, ["https://www.youtube.com/watch?v=TMDBtest123"]);
+  assert(!tmdb.calls.some(url => url.includes("cinemeta")));
+
+  const noKey = fallbackContext({withKey: false});
+  const webInfo = await getMeta({...args, providerContext: noKey.providerContext, purpose: "hero"});
+  assert.equal(webInfo.logo, "https://image.tmdb.org/t/p/original/web-logo.png");
+  assert(!noKey.calls.some(url => url.includes("api.themoviedb.org")));
+
+  const titleFromTmdb = fallbackContext({complete: true, missingPlot: true, tmdbPlot: "TMDB plot"});
+  const titleFromTvdb = fallbackContext({complete: true, missingPlot: true});
+  for (const [fixture, synopsis] of [[titleFromTmdb, "TMDB plot"], [titleFromTvdb, "TVDB plot"]]) {
+    const enriched = await getMeta({...args, providerContext: fixture.providerContext, purpose: "hero"});
+    assert.equal(enriched.title, item.title);
+    assert.equal(enriched.synopsis, synopsis);
+  }
+}
+
 (async () => {
   const args = {providerContext: context, providerValue: "altadefinizionez", signal, page: 2};
   const filtered = await getPosts({...args, filter: "catalog/all?type=series&genre=5&sorting=popserie"});
@@ -102,7 +247,8 @@ const context = {
   assert.equal(episode.link, `${page}::3-2`);
   assert.equal(episode.synopsis, "L’episodio 🎬\ncontinua.");
   assert.equal(episode.thumbnail, "https://image.tmdb.org/t/p/w780/still.jpg");
-  console.log("altadefinizionez metadata: OK");
+  await checkExternalFallbacks();
+  console.log("altadefinizionez metadata and external fallbacks: OK");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;
