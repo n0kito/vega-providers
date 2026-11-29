@@ -1,4 +1,6 @@
 import { applyEpisodeHint, matchingEpisodeHint, type StreamingCatalogHints, type StreamingEpisodeHint } from "./catalogHints";
+import { catalogEpisodeHints, composedSeasons, workHints } from "./catalogIndex";
+import { loadCatalog } from "./catalogStore";
 import { parseStreamingUnityPlaybackLink } from "./playback";
 import { EpisodeInventory, EpisodeLink, ProviderContext } from "../types";
 import {
@@ -303,6 +305,27 @@ const enrichEpisodesFromTvdb = async ({
   });
 };
 
+async function enrichMappedEpisodes(
+  episodes: EpisodeLink[],
+  hintFor: (episode: EpisodeLink) => StreamingEpisodeHint | undefined,
+  providerContext: ProviderContext,
+  sourceRevision: string
+) {
+  const groups = new Map<string, {target: NonNullable<StreamingEpisodeHint["tmdb"]>; episodes: EpisodeLink[]}>();
+  for (const episode of episodes) {
+    const target = hintFor(episode)?.tmdb;
+    if (!target) continue;
+    const key = target.id + ":" + target.season;
+    const group = groups.get(key) ?? {target, episodes: []};
+    group.episodes.push({...episode, episodeNumber: target.episode});
+    groups.set(key, group);
+  }
+  const results = await Promise.all([...groups.values()].map(({target, episodes}) =>
+    enrichEpisodesFromTmdb({episodes, tmdbId: String(target.id), seasonNumber: target.season,
+      providerContext, sourceRevision})));
+  return results.flat();
+}
+
 export const getEpisodes = async function ({
   url,
   providerContext,
@@ -325,7 +348,10 @@ export const getEpisodes = async function ({
     const seasonUrl = resolveUrl(url, baseUrl);
     if (!seasonUrl) return [];
 
-    const html = await fetchHtml(seasonUrl, providerContext);
+    const [html, catalog] = await Promise.all([
+      fetchHtml(seasonUrl, providerContext),
+      catalogHints?.titleId === extractTitleId(seasonUrl) ? undefined : loadCatalog(providerContext),
+    ]);
     const page = extractInertiaPage(html, providerContext.cheerio);
     const title = page?.props?.title;
     const titleId = String(title?.id || extractTitleId(seasonUrl) || "").trim();
@@ -340,10 +366,11 @@ export const getEpisodes = async function ({
       ? loadedSeason.episodes
       : [];
 
-    const hints = catalogHints?.titleId === titleId ? catalogHints : undefined;
+    const hints = catalogHints?.titleId === titleId ? catalogHints : workHints(catalog, titleId);
     const tmdbId = hints?.ids && "tmdb" in hints.ids ? hints.ids.tmdb : title?.tmdb_id;
     const imdbId = hints?.ids && "imdb" in hints.ids ? hints.ids.imdb : title?.imdb_id;
-    const knownHints = new Map(episodeHints.filter(hint => hint.titleId === titleId)
+    const knownHints = new Map([...catalogEpisodeHints(catalog, titleId, seasonNumber, hints?.ids), ...episodeHints]
+      .filter(hint => hint.titleId === titleId)
       .map(hint => [hint.episodeId, hint]));
     const mapped = mapEpisodes(
       episodes,
@@ -355,22 +382,33 @@ export const getEpisodes = async function ({
     );
     const knownByLink = new Map(knownEpisodes.map((episode) => [episode.link, episode]));
     const sourceTitles = new Map<string, string>(episodes.map((episode: any) => [String(episode?.id || ""), String(episode?.name || "")]));
-    const hintFor = (episode: EpisodeLink) => {
+    const hintsByLink = new Map<string, StreamingEpisodeHint>();
+    for (const episode of mapped) {
       const id = parseStreamingUnityPlaybackLink(episode.link).episodeId || "";
-      return matchingEpisodeHint(knownHints.get(id), [episode.title, sourceTitles.get(id) || ""]);
+      const saved = knownHints.get(id);
+      const hint = matchingEpisodeHint(saved, [episode.title, sourceTitles.get(id) || ""]);
+      if (hint) hintsByLink.set(episode.link, hint);
+      else if (saved) hintsByLink.set(episode.link, {titleId, episodeId: id, providerOnly: true});
+    }
+    const hintFor = (episode: EpisodeLink) => {
+      return hintsByLink.get(episode.link);
     };
     const newEpisodes = mapped.filter((episode) => {
       const hint = hintFor(episode);
-      return !knownByLink.has(episode.link) && !hint?.providerOnly &&
+      return (!knownByLink.has(episode.link) || !!hint?.tmdb) && !hint?.providerOnly &&
         !(hint?.title !== undefined && hint.synopsis !== undefined && hint.thumbnail !== undefined);
     });
-    const tmdbEnriched = await enrichEpisodesFromTmdb({
-      episodes: hints?.providerEpisodesOnly ? [] : newEpisodes,
+    const sourceRevision = String(episodes.length || "");
+    const [mappedMetadata, tmdbEnriched] = await Promise.all([
+      enrichMappedEpisodes(newEpisodes, hintFor, providerContext, sourceRevision),
+      enrichEpisodesFromTmdb({
+      episodes: hints?.providerEpisodesOnly ? [] : newEpisodes.filter(episode => !hintFor(episode)?.tmdb),
       tmdbId: String(tmdbId || "").trim(),
       seasonNumber,
       providerContext,
-      sourceRevision: String(episodes.length || ""),
-    });
+      sourceRevision,
+      }),
+    ]);
     const directTvdbId = hints?.ids && "tvdb" in hints.ids ? toNumber(hints.ids.tvdb) :
       toNumber(title?.tvdb_id) ||
       toNumber(title?.thetvdb_id) ||
@@ -394,13 +432,14 @@ export const getEpisodes = async function ({
       providerContext,
       sourceRevision: String(episodes.length || ""),
     });
-    const enrichedByLink = new Map(
-      enrichedNew.map((episode) => [episode.link, episode])
-    );
+    const enrichedByLink = new Map([...enrichedNew, ...mappedMetadata].map(episode => [episode.link, episode]));
+    const canonicalSeason = composedSeasons(catalog, titleId)
+      .find(season => season.titleId === titleId && season.sourceSeason === seasonNumber)?.season;
     return mapped.map((episode) => {
       const hint = hintFor(episode);
       const previous = knownByLink.get(episode.link);
-      const base = previous
+      const enriched = enrichedByLink.get(episode.link);
+      const base = previous && !hint?.tmdb
         ? {
             ...episode,
             ...previous,
@@ -408,8 +447,9 @@ export const getEpisodes = async function ({
             episodeNumber: episode.episodeNumber,
             seasonNumber: episode.seasonNumber,
           }
-        : enrichedByLink.get(episode.link) || episode;
-      return hint ? applyEpisodeHint(base, hint) : base;
+        : enriched ? {...enriched, episodeNumber: episode.episodeNumber, seasonNumber: episode.seasonNumber} : episode;
+      const corrected = hint ? applyEpisodeHint(base, hint) : base;
+      return canonicalSeason === undefined ? corrected : {...corrected, seasonNumber: canonicalSeason};
     });
   } catch (err) {
     console.error("streamingunity episodes error", err);

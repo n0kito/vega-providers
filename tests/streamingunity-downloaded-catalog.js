@@ -1,0 +1,212 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const {createHash} = require("node:crypto");
+const {spawnSync} = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const axios = require("axios");
+const cheerio = require("cheerio");
+
+// Follow Vega's module evaluator: no CommonJS require or Node buffers in provider code.
+function moduleFor(provider, name) {
+  const source = fs.readFileSync(path.join(__dirname, "../dist", provider, name + ".js"), "utf8");
+  return new Function("TextDecoder", "TextEncoder", "Buffer",
+    "const exports = {};" + source + "\nreturn exports;")(undefined, undefined, undefined);
+}
+
+const direct = moduleFor("streamingunity", "posts");
+const directMeta = moduleFor("streamingunity", "meta");
+const directEpisodes = moduleFor("streamingunity", "episodes");
+const directStream = moduleFor("streamingunity", "stream");
+const center = moduleFor("streamcenter", "posts");
+const centerMeta = moduleFor("streamcenter", "meta");
+const centerEpisodes = moduleFor("streamcenter", "episodes");
+const centerStream = moduleFor("streamcenter", "stream");
+const centerCatalog = moduleFor("streamcenter", "catalog");
+const {loadCatalog} = require("../dist/streamingunity/catalogStore");
+const {workHints, catalogEpisodeHints} = require("../dist/streamingunity/catalogIndex");
+const {parseStreamingUnityPlaybackLink} = require("../dist/streamingunity/playback");
+const publicManifest = require("../catalogs/streamingunity/index-manifest.json");
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const poster = name => "https://images.example/" + name + ".webp";
+const source = {id: 12, name: "Serie live", slug: "serie", type: "tv", plot: "Trama live",
+  tmdb_id: 99, imdb_id: "tt99", genres: ["Drama"], images: [{url: poster("wrong"), type: "poster"}],
+  seasons: [{number: 1, episodes_count: 1}]};
+const inertia = props => '<div id="app" data-page="' +
+  JSON.stringify({props}).replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '"></div>';
+
+function fixture(name) {
+  const tables = {};
+  const table = (key, columns, rows) => { tables[key] = {columns: columns.split(","), rows}; };
+  table("works", "id,active,replaced_by,title,original_title,type,year,age", [[1,1,null,"Serie locale",null,"tv",2020,16]]);
+  table("work_ids", "source,source_id,work_id", [["tmdb","33",1], ["tvdb","22",1]]);
+  table("provider_titles", "work_id,title_id,path,available", [[1,"12","/it/titles/12-serie",1]]);
+  table("work_policy", "work_id,policy", [[1,{providerArtworkOnly:true, displayTitle:"Serie locale"}]]);
+  table("provider_overrides", "work_id,title_id,ids", [[1,"12",{imdb:null}]]);
+  table("seasons", "work_id,number,title,year,mappings", [[1,1,null,null,null]]);
+  table("episodes", "id,work_id,season,number,title", [[2,1,1,1,"Originale"]]);
+  table("provider_episodes", "episode_id,title_id,source_season,source_episode,source_episode_id,available",
+    [[2,"12",1,1,"55",1]]);
+  table("episode_mappings", "episode_id,mappings", [[2,{tmdb:{method:"verified-override",id:33,season:0,episode:4}}]]);
+  table("artwork", "work_id,role,url,forced", [[1,"poster",poster(name),1]]);
+  table("overrides", "kind,key,rule", [["episode","streamingunity:12",{tmdb:{
+    id:33,episodes:{"1:1":{sourceTitle:"Originale",replacement:{title:"Titolo corretto",thumbnail:null}}},
+  }}]]);
+  const raw = Buffer.from(JSON.stringify({format:publicManifest.format,schemaVersion:1,provider:"streamingunity",
+    activeCount:1,counts:Object.fromEntries(Object.entries(tables).map(([key, data]) => [key,data.rows.length])),tables}));
+  const result = spawnSync("zstd", ["-q","-c"], {input: raw});
+  if (result.error) throw result.error;
+  assert.equal(result.status, 0, result.stderr.toString());
+  const compressed = result.stdout;
+  const revision = sha(raw);
+  return {compressed, manifest: {...publicManifest, revision, snapshot: {...publicManifest.snapshot,
+    url: publicManifest.snapshot.url.replace(publicManifest.revision.slice(0,12), revision.slice(0,12)),
+    bytes: compressed.length, sha256: sha(compressed), uncompressedBytes: raw.length}}};
+}
+
+const signal = new AbortController().signal;
+const args = {providerValue:"streamingunity",filter:"browse/trending?suCatalog=1",page:1,signal};
+const day = 24 * 60 * 60 * 1000;
+const activeKey = "streamingunity-catalog-v1:active";
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+function harness(initial = fixture("first"), store = new Map()) {
+  let artifact = initial;
+  const calls = [];
+  const controls = {hold: undefined, corrupt: false, failWrite: false};
+  function context() {
+    return {
+      getBaseUrl: async () => "https://streamingunity.test", commonHeaders: {}, cheerio,
+      kvStore: {
+        get: async key => store.get(key),
+        set: async (key, value) => {
+          if (controls.failWrite && key === activeKey) throw new Error("storage full");
+          assert.ok(JSON.stringify(value).length <= 1_000_000);
+          store.set(key,value);
+        },
+        keys: async () => [...store.keys()],
+        delete: async key => store.delete(key),
+      },
+      axios: {get: async (url, options) => {
+        calls.push(url);
+        if (url.endsWith("/index-manifest.json")) return {data:artifact.manifest};
+        if (url.endsWith(".json.zst")) {
+          assert.equal(options.responseType,"arraybuffer");
+          if (controls.hold) await controls.hold;
+          return {data:Uint8Array.from(controls.corrupt ? Buffer.alloc(artifact.compressed.length) : artifact.compressed).buffer};
+        }
+        if (url.includes("/browse/") || url.includes("/search?")) return {data:{titles:[source]}};
+        if (url.includes("/season-1") && url.includes("streamingunity.test")) {
+          return {data:inertia({title:source,loadedSeason:{number:1,episodes:[{id:55,number:1,name:"Originale"}]}})};
+        }
+        if (url === "https://streamingunity.test/it/titles/12-serie") return {data:inertia({title:source})};
+        if (url.includes("streamingunity.test/it/watch/12")) return {data:""};
+        if (url === "https://vixsrc.to/tv/33/0/4") return {data:""};
+        if (url.includes("themoviedb.org") && url.includes("/season/0")) {
+          return {data:`<div class="episode_list"><div class="card">
+            <a data-episode-number="4"></a><div class="overview"><p>Trama della stagione zero</p></div>
+            </div></div>`};
+        }
+        throw new Error("Unexpected request " + url);
+      }},
+    };
+  }
+  return {context,store,calls,controls,use(value) { artifact = value; }};
+}
+
+test("both Home catalogues wait for one verified download and reuse it on restart", async () => {
+  const h = harness();
+  let release;
+  h.controls.hold = new Promise(resolve => { release = resolve; });
+  const ctx = h.context();
+  const row = centerCatalog.catalog.find(item => item.title === "Film e serie · Di tendenza");
+  let finished = false;
+  const first = direct.getPosts({...args,providerContext:ctx}).then(value => { finished = true; return value; });
+  const second = center.getPosts({...args,providerValue:"streamcenter",filter:row.filter,providerContext:ctx});
+  await turn();
+  assert.equal(finished,false);
+  assert.equal(h.calls.filter(url => url.endsWith(".json.zst")).length,1);
+  release();
+  for (const result of await Promise.all([first,second])) {
+    assert.equal(result[0].image, poster("first"));
+    assert.equal(result[0].title, "Serie locale");
+  }
+  const persisted = h.store.get(activeKey);
+  assert.ok(persisted?.revision);
+  const later = await direct.getPosts({...args,providerContext:h.context()});
+  assert.equal(later[0].image,poster("first"));
+  assert.equal(h.calls.filter(url => url.endsWith("/index-manifest.json")).length,1);
+});
+
+test("old snapshot remains active across corrupt and interrupted updates; valid revisions replace it", async () => {
+  const h = harness();
+  const old = await loadCatalog(h.context(), true);
+  const initial = h.store.get(activeKey);
+  h.use(fixture("second"));
+  for (const failure of ["corrupt", "failWrite", undefined]) {
+    h.store.set(activeKey, {...h.store.get(activeKey), checkedAt:Date.now() - day - 1000});
+    h.controls.corrupt = failure === "corrupt";
+    h.controls.failWrite = failure === "failWrite";
+    const ctx = h.context();
+    const restored = await loadCatalog(ctx,true);
+    assert.equal(workHints(restored,"12").artwork.poster,workHints(old,"12").artwork.poster);
+    for (let i = 0; i < 30; i++) await turn();
+    if (failure) assert.equal(h.store.get(activeKey).revision,initial.revision);
+    else assert.notEqual(h.store.get(activeKey).revision,initial.revision);
+  }
+  const replaced = await loadCatalog(h.context(),true);
+  assert.equal(workHints(replaced,"12").artwork.poster,poster("second"));
+});
+
+test("a bad first download rejects Home rather than exposing the live poster", async () => {
+  const h = harness();
+  h.controls.corrupt = true;
+  await assert.rejects(direct.getPosts({...args,providerContext:h.context()}),/Invalid compressed/);
+  assert.equal(h.store.has(activeKey),false);
+});
+
+test("direct and StreamCenter details use corrected IDs, posters and mapped episode season", async () => {
+  const h = harness();
+  const ctx = h.context();
+  const link = "https://streamingunity.test/it/titles/12-serie";
+  for (const [name, meta, episodes] of [["streamingunity",directMeta,directEpisodes],["streamcenter",centerMeta,centerEpisodes]]) {
+    const info = await meta.getMeta({link,provider:name,providerContext:ctx});
+    assert.equal(info.image,poster("first"));
+    assert.equal(info.age,16);
+    assert.equal(info.imdbId,"");
+    assert.deepEqual(info.extra.ids.tmdbShowIds,[33]);
+    const list = await episodes.getEpisodes({url:info.linkList[0].episodesLink,providerContext:ctx});
+    assert.equal(list[0].title,"Titolo corretto");
+    assert.equal(list[0].thumbnail,undefined);
+    assert.equal(list[0].seasonNumber,1);
+    const playbackLink = name === "streamcenter"
+      ? require("../dist/streamcenter/routing").decodeRoute(list[0].link,"stream").data.url
+      : list[0].link;
+    assert.equal(parseStreamingUnityPlaybackLink(playbackLink).episodeId,"55");
+    const stream = name === "streamcenter" ? centerStream : directStream;
+    await stream.getStream({link:list[0].link,type:"series",providerContext:ctx,signal});
+  }
+  assert.ok(h.calls.some(url => /\/tv\/33\/season\/0/.test(url)));
+  assert.ok(!h.calls.some(url => /themoviedb.org.*\/season\/1/.test(url)));
+  assert.equal(h.calls.filter(url => url === "https://vixsrc.to/tv/33/0/4").length,2);
+  assert.ok(!h.calls.some(url => /vixsrc\.to\/tv\/.*\/1\/1/.test(url)));
+  const episode = catalogEpisodeHints(await loadCatalog(ctx,true),"12",1,{tmdb:33})[0];
+  assert.deepEqual(episode.tmdb,{id:33,season:0,episode:4});
+});
+
+test("the released Zstandard catalog works in the bundled Vega evaluator", {
+  skip: process.env.STREAMINGUNITY_TEST_RELEASE !== "1",
+}, async () => {
+  const response = await axios.get(publicManifest.snapshot.url,{responseType:"arraybuffer",timeout:60_000});
+  const h = harness({manifest:publicManifest,compressed:response.data});
+  const ctx = h.context();
+  assert.ok((await direct.getPosts({...args,providerContext:ctx})).length);
+  const index = await loadCatalog(ctx,true);
+  assert.equal(index.titles.size,19367);
+  assert.ok(h.store.get(activeKey).chunks > 1);
+  const restored = await loadCatalog(h.context(),true);
+  assert.equal(restored.titles.size,index.titles.size);
+  assert.equal(h.calls.filter(url => url.endsWith(".json.zst")).length,1);
+});

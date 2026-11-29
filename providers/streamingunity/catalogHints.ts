@@ -19,6 +19,7 @@ export type StreamingEpisodeHint = {
   providerOnly?: boolean;
   thumbnail?: string | null;
   duration?: number;
+  tmdb?: {id: number; season: number; episode: number};
 };
 
 const normalize = (value: string) => value.normalize("NFKC").toLocaleLowerCase("it").replace(/[^\p{L}\p{N}]/gu, "");

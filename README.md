@@ -508,3 +508,25 @@ The local development server serves it under `/catalogs/`.
 StreamingUnity accepts optional catalog hints scoped to the provider title ID.
 Episode hints use the provider episode ID and can additionally verify the source
 title. Clients without catalog support continue to use the live provider.
+
+#### JSON catalog for Vega providers
+
+Vega's StreamingUnity provider and the StreamingUnity routes in StreamCenter
+read `catalogs/streamingunity/index-manifest.json`. The separate JSON export is
+generated in the database repository and published as a single Zstandard
+release asset. To publish a refresh, upload the new revision under
+`streamingunity-catalog-<revision prefix>`, verify its public download, then
+update the manifest's URL, compressed hash, sizes and JSON revision. The JSON
+revision is the SHA-256 of the uncompressed bytes. This does not require a
+provider version bump.
+
+On first use, streaming catalogue cards wait for a verified snapshot before
+returning selected artwork. After that, the provider uses local storage and
+checks for changes in the background at most once a day in normal operation.
+Failed refreshes retain the last complete snapshot. A failed first download
+can be retried after a short cooldown. Playback still resolves the provider's
+live ID, using verified external coordinates only for the external fallback.
+
+Run `npm run test:streamingunity:catalog` after building the provider bundles.
+The fixtures use the `zstd` command. Set `STREAMINGUNITY_TEST_RELEASE=1` to
+exercise the public release with the bundled provider.

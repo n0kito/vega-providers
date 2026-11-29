@@ -1,12 +1,11 @@
 const assert = require("assert");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 const {execFileSync} = require("child_process");
 
 // The shipped bundles inline dependencies; compile unbundled modules to inject
 // deterministic source responses without contacting external sites.
-const tempRoot = fs.realpathSync(os.tmpdir());
+const tempRoot = fs.realpathSync(path.join(__dirname, "../node_modules"));
 const compiledDir = fs.mkdtempSync(path.join(tempRoot, "vega-streamcenter-test-"));
 const load = (moduleName) => require(path.join(compiledDir, moduleName));
 execFileSync(process.execPath, [require.resolve("typescript/bin/tsc"), "--outDir", compiledDir], {

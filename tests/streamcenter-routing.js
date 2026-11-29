@@ -184,13 +184,13 @@ assert.deepStrictEqual(routing.resolveMetaRoute(mirroredInfo.related[0].link), {
   data: { url: "https://mirror.example/anime/44" },
 });
 const streamingUpcoming = streamingCatalogModule.catalog.find(
-  (item) => item.filter === "browse/upcoming",
+  (item) => item.filter.split("?")[0] === "browse/upcoming",
 );
 const streamCenterUpcoming = catalogModule.catalog.find((item) =>
   String(item.filter).includes("browse%2Fupcoming"),
 );
 const streamCenterRandom = catalogModule.catalog.find(
-  (item) => item.filter === "catalog/all?random=true",
+  (item) => item.filter.startsWith("catalog/all?random=true&"),
 );
 assert.strictEqual(streamingUpcoming.staleTimeMs, 60 * 60 * 1000);
 assert.strictEqual(streamCenterUpcoming.staleTimeMs, 60 * 60 * 1000);

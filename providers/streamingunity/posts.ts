@@ -1,4 +1,6 @@
 import { Post, ProviderContext } from "../types";
+import { withCatalogArtwork } from "./catalogIndex";
+import { loadCatalog } from "./catalogStore";
 import {
   DEFAULT_CDN_URL,
   DEFAULT_LOCALE,
@@ -511,7 +513,7 @@ const fetchBrowseGenrePosts = async ({
   return [];
 };
 
-export const getPosts = async function ({
+const getLivePosts = async function ({
   filter,
   page,
   signal,
@@ -579,7 +581,7 @@ export const getPosts = async function ({
   }
 };
 
-export const getSearchPosts = async function ({
+const getLiveSearchPosts = async function ({
   searchQuery,
   page,
   signal,
@@ -661,3 +663,15 @@ export const getSearchPosts = async function ({
     return [];
   }
 };
+
+export async function getPosts(args: Parameters<typeof getLivePosts>[0]): Promise<Post[]> {
+  if (args.signal?.aborted) return [];
+  const [posts, catalog] = await Promise.all([getLivePosts(args), loadCatalog(args.providerContext, true)]);
+  return args.signal?.aborted ? [] : posts.map(post => withCatalogArtwork(post, catalog));
+}
+
+export async function getSearchPosts(args: Parameters<typeof getLiveSearchPosts>[0]): Promise<Post[]> {
+  if (args.signal?.aborted || !args.searchQuery?.trim()) return [];
+  const [posts, catalog] = await Promise.all([getLiveSearchPosts(args), loadCatalog(args.providerContext, true)]);
+  return args.signal?.aborted ? [] : posts.map(post => withCatalogArtwork(post, catalog));
+}

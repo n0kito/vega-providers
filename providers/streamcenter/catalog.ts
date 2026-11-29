@@ -4,6 +4,7 @@ import {
   genres as animeGenres,
 } from "../animeunity/catalog";
 import {
+  catalogFilter,
   catalog as streamingCatalog,
   genres as streamingGenres,
 } from "../streamingunity/catalog";
@@ -21,10 +22,10 @@ const sourceRow = (
   title: string
 ) => {
   const item =
-    source === "animeunity" ? animeRows.get(filter) : streamingRows.get(filter);
+    source === "animeunity" ? animeRows.get(filter) : streamingRows.get(catalogFilter(filter));
   return {
     title,
-    filter: encodeFilterRoute(source, filter),
+    filter: encodeFilterRoute(source, source === "streamingunity" ? catalogFilter(filter) : filter),
     staleTimeMs: item?.staleTimeMs,
   };
 };
@@ -32,7 +33,7 @@ const sourceRow = (
 export const catalog = [
   {
     title: "StreamCenter · Archivio completo",
-    filter: "archive",
+    filter: catalogFilter("archive"),
     staleTimeMs: 6 * 60 * 60 * 1000,
   },
   sourceRow("animeunity", "latest", "Anime · Ultimi episodi"),
@@ -57,7 +58,7 @@ export const catalog = [
   sourceRow("streamingunity", "archive?type=tv", "Serie TV"),
   {
     title: "StreamCenter · Scelti per te",
-    filter: "catalog/all?random=true",
+    filter: catalogFilter("catalog/all?random=true"),
     staleTimeMs: DAILY_RANDOM_STALE_TIME_MS,
   },
 ];

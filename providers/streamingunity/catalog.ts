@@ -15,6 +15,8 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
 
+export const catalogFilter = (filter: string) => filter + (filter.includes("?") ? "&" : "?") + "suCatalog=1";
+
 export const catalog = [
   {
     title: "Trending Titles",
@@ -214,7 +216,7 @@ export const catalog = [
     filter: "archive",
     staleTimeMs: FORTY_EIGHT_HOURS_MS,
   },
-];
+].map(row => ({...row, filter: catalogFilter(row.filter)}));
 
 export const genres = ARCHIVE_GENRES.map((genre) => ({
   title: genre.title,

@@ -1,4 +1,6 @@
 import type { StreamingCatalogHints } from "./catalogHints";
+import { composedSeasons, withCatalogArtwork, workHints } from "./catalogIndex";
+import { loadCatalog } from "./catalogStore";
 import { ArtworkCandidate, ContentInventory, Info, Link, ProviderContext } from "../types";
 import {
   DEFAULT_CDN_URL,
@@ -173,6 +175,7 @@ const resolveExternalFallbackArtwork = async ({
   poster,
   logo,
   background,
+  artworkFields = ["logo", "poster", "background"],
 }: {
   providerContext: ProviderContext;
   title: any;
@@ -182,6 +185,7 @@ const resolveExternalFallbackArtwork = async ({
   poster?: string;
   logo?: string;
   background?: string;
+  artworkFields?: TmdbArtworkField[];
 }): Promise<{
   logo?: string;
   poster?: string;
@@ -199,7 +203,6 @@ const resolveExternalFallbackArtwork = async ({
 }> => {
   const tmdbId = toNumber(title?.tmdb_id);
   const tmdbType: TmdbMediaType = type === "series" ? "tv" : "movie";
-  const artworkFields: TmdbArtworkField[] = ["logo", "poster", "background"];
   const tmdbPromise = tmdbId
     ? resolveTmdbArtworkMetadata({
         providerContext,
@@ -856,14 +859,17 @@ export const getMeta = async function ({
 
     const slugFromLink = extractSlugFromLink(link);
     const url = buildLocaleUrl(buildTitlePath(titleId, slugFromLink), baseUrl);
-    const html = await fetchHtml(url, providerContext);
+    const [html, catalog] = await Promise.all([
+      fetchHtml(url, providerContext),
+      catalogHints?.titleId === titleId ? undefined : loadCatalog(providerContext),
+    ]);
     const page = extractInertiaPage(html, cheerio);
     const liveTitle = page?.props?.title;
     if (!liveTitle) {
       throw new Error("Missing title data");
     }
 
-    const hints = catalogHints?.titleId === titleId ? catalogHints : undefined;
+    const hints = catalogHints?.titleId === titleId ? catalogHints : workHints(catalog, titleId);
     const ids = hints?.ids;
     const title = ids ? {
       ...liveTitle,
@@ -978,7 +984,9 @@ export const getMeta = async function ({
     const tmdbType: TmdbMediaType = type === "series" ? "tv" : "movie";
     // Artwork does not depend on text enrichment. Keep the exact source/locale
     // selection, but overlap its requests with missing text/credits resolution.
-    const artworkPromise = hints?.providerArtworkOnly ? null : captureAsync(resolveExternalFallbackArtwork({
+    const artworkFields: TmdbArtworkField[] = (["logo", "poster", "background"] as const)
+      .filter(field => !hints?.artwork?.[field]);
+    const artworkPromise = hints?.providerArtworkOnly || !artworkFields.length ? null : captureAsync(resolveExternalFallbackArtwork({
       providerContext,
       title,
       type,
@@ -987,6 +995,7 @@ export const getMeta = async function ({
       poster,
       logo,
       background,
+      artworkFields,
     }));
     const missingTmdbFields = [
       !hasText(titleName) && "title",
@@ -1060,7 +1069,8 @@ export const getMeta = async function ({
       artworkCandidates[role] = [{source: "catalog", url},
         ...(artworkCandidates[role] || []).filter(candidate => candidate.url !== url)];
     }
-    const related = buildRelated(page?.props?.sliders || [], baseUrl, cdnUrl);
+    const related = buildRelated(page?.props?.sliders || [], baseUrl, cdnUrl)
+      ?.map(item => withCatalogArtwork(item, catalog));
 
     let linkList: Link[] = [];
     let episodesCount: number | undefined = undefined;
@@ -1072,6 +1082,27 @@ export const getMeta = async function ({
       if ("error" in seriesLinks) throw seriesLinks.error;
       linkList = seriesLinks.value.linkList;
       episodesCount = seriesLinks.value.episodesCount;
+      const composition = composedSeasons(catalog, titleId);
+      if (composition.length) {
+        const live = new Map(linkList.map(season => [season.seasonNumber, season]));
+        const mapped = new Set(composition.filter(season => season.titleId === titleId)
+          .map(season => season.sourceSeason));
+        linkList = composition.flatMap((season): Link[] => {
+          const current = season.titleId === titleId ? live.get(season.sourceSeason) : undefined;
+          if (season.titleId === titleId && !current) return [];
+          return [{
+            ...current,
+            title: season.title || `Season ${season.season}`,
+            titleKey: season.title ? undefined : "Season {{number}}",
+            titleParams: season.title ? undefined : {number: season.season},
+            seasonNumber: season.season,
+            episodesLink: current ? current.episodesLink
+              : buildLocaleUrl(`${season.path}/season-${season.sourceSeason}`, baseUrl),
+          }];
+        }).concat(linkList.filter(season => !mapped.has(season.seasonNumber ?? -1)))
+          .sort((left, right) => (left.seasonNumber ?? 0) - (right.seasonNumber ?? 0));
+        if (composition.length === linkList.length) episodesCount = composition.reduce((sum, row) => sum + row.count, 0);
+      }
     } else if (purpose === "full") {
       const movieProbe = movieProbePromise ? await movieProbePromise : null;
       if (movieProbe && "error" in movieProbe) throw movieProbe.error;

@@ -1,4 +1,6 @@
 import { ProviderContext, Stream } from "../types";
+import { catalogEpisodeHints, workHints } from "./catalogIndex";
+import { loadCatalog } from "./catalogStore";
 import {
   REQUEST_TIMEOUT,
   buildLocaleUrl,
@@ -207,7 +209,19 @@ export const getStream = async function ({
     }
 
     if (signal?.aborted) return [];
-    const vixsrcUrl = buildStreamingUnityVixsrcUrl(playback);
+    const catalog = await loadCatalog(providerContext);
+    const hints = workHints(catalog, playback.titleId);
+    const episode = catalogEpisodeHints(catalog, playback.titleId, playback.seasonNumber, hints?.ids)
+      .find(item => item.episodeId === playback.episodeId);
+    // Composite episodes cannot be represented by the external single-episode fallback.
+    if (episode?.providerOnly || (playback.episodeId && hints?.providerEpisodesOnly && !episode?.tmdb)) return [];
+    const vixsrcUrl = buildStreamingUnityVixsrcUrl({
+      ...playback,
+      ...(hints?.ids && "imdb" in hints.ids ? {imdbId: String(hints.ids.imdb ?? "")} : {}),
+      ...(hints?.ids && "tmdb" in hints.ids ? {tmdbId: String(hints.ids.tmdb ?? "")} : {}),
+      ...(episode?.tmdb ? {imdbId: undefined, tmdbId: String(episode.tmdb.id),
+        seasonNumber: episode.tmdb.season, episodeNumber: episode.tmdb.episode} : {}),
+    });
     if (!vixsrcUrl) return [];
 
     const vixsrcStream = await resolveVixsrcStream({
