@@ -2,6 +2,7 @@ const assert = require("assert");
 const cheerio = require("cheerio");
 
 const { extractVixsrcData } = require("../dist/altadefinizionez/hosts/vixsrc.js");
+const { getStream } = require("../dist/altadefinizionez/stream.js");
 const { extractMixdropData } = require("../dist/altadefinizionez/hosts/mixdrop.js");
 const {
   extractDroploadData,
@@ -16,6 +17,47 @@ const {
 
 function createPackedHtml(payload) {
   return `eval(function(p,a,c,k,e,d){return p}('${payload}',36,0,'|'.split('|')))`;
+}
+
+async function checkCurrentSiteFallback() {
+  const base = "https://altadefinizionex.stream";
+  const cases = [
+    {kind: "movie", input: "42-example.html", query: "/movie/tt12345678"},
+    {kind: "series", input: "42-example.html::0-2", query: "/tv/tt12345678/0/2",
+      fallback: "/tv/1234/0/2"},
+  ];
+  for (const {kind, input, query, fallback} of cases) {
+    const calls = [];
+    const props = {item: {id: 42, kind, imdbId: "tt12345678", tmdbId: 1234}};
+    const flight = `1:${JSON.stringify(["$", "$L7", null, props])}\n`;
+    const html = `<a href="https://imdb.com/title/tt99999999/">Related title</a>
+      <script>self.__next_f.push(${JSON.stringify([1, flight])})</script>`;
+    const stream = await getStream({
+      link: `https://altadefinizionex.fit/titles/${input}`,
+      type: kind,
+      signal: new AbortController().signal,
+      providerContext: {
+        axios: {
+          async get(url) {
+            calls.push(url);
+            if (url === `${base}/titles/42-example.html`) return {data: html};
+            if (url === `https://vixsrc.to${fallback || query}`) {
+              return {data: "window.masterPlaylist = {url: 'https://cdn.vix.test/playlist/42.m3u8'}"};
+            }
+            return {data: ""};
+          },
+        },
+        cheerio,
+        commonHeaders: {},
+        getBaseUrl: async () => base,
+      },
+    });
+    assert.deepEqual(stream.map(item => item.server), ["VixSrc 1"]);
+    assert(calls.includes(`https://vixsrc.to${query}`));
+    if (fallback) assert(calls.includes(`https://vixsrc.to${fallback}`));
+    assert(calls.every(url => !url.includes("tt99999999") && !url.includes("guardahd.stream") &&
+      !url.includes("mostraguarda.stream")));
+  }
 }
 
 async function run() {
@@ -114,6 +156,7 @@ async function run() {
     },
   });
   assert.ok(streamhgUrl.includes("from-script.m3u8"));
+  await checkCurrentSiteFallback();
 
   console.log("altadefinizionez fixtures: OK");
 }

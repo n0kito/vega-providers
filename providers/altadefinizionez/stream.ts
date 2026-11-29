@@ -1,4 +1,5 @@
 import { ProviderContext, Stream } from "../types";
+import { integer, readTitlePage, stringValue } from "./pageData";
 import { resolveDroploadStream } from "./hosts/dropload";
 import { resolveMixdropStream } from "./hosts/mixdrop";
 import { resolveStreamHgStream } from "./hosts/streamhg";
@@ -21,7 +22,8 @@ import {
   normalizeMirrorUrl,
   normalizeStreamLink,
   resolveBaseUrl,
-  resolveUrl,
+  resolveContentPageUrl,
+  responsePageUrl,
 } from "./utils/url";
 
 const extractTmdbIdsFromHtml = (html: string): string[] => {
@@ -48,17 +50,39 @@ const extractTmdbIdsFromHtml = (html: string): string[] => {
 const parseEpisodeKey = (
   episodeKey: string
 ): { season: number; episode: number } | null => {
-  const [seasonRaw, episodeRaw] = (episodeKey || "").split("-");
-  const season = Number.parseInt(seasonRaw || "", 10);
-  const episode = Number.parseInt(episodeRaw || "", 10);
-  if (!Number.isFinite(season) || !Number.isFinite(episode)) {
-    return null;
-  }
-  if (season <= 0 || episode <= 0) {
-    return null;
-  }
-  return { season, episode };
+  const match = episodeKey.match(/^(\d+)-([1-9]\d*)$/);
+  if (!match) return null;
+  const season = integer(Number(match[1]));
+  const episode = integer(Number(match[2]));
+  return season === undefined || episode === undefined ? null : {season, episode};
 };
+
+async function loadPlaybackPage(
+  pageUrl: string,
+  providerContext: ProviderContext,
+  signal: AbortSignal
+) {
+  const {axios, cheerio, commonHeaders} = providerContext;
+  const response = await axios.get(pageUrl, {
+    headers: {...commonHeaders, Referer: `${new URL(pageUrl).origin}/`},
+    timeout: REQUEST_TIMEOUT,
+    signal,
+  });
+  const html = String(response.data ?? "");
+  const $ = cheerio.load(html);
+  const title = readTitlePage($, responsePageUrl(response, pageUrl));
+  if (title) {
+    const imdb = stringValue(title.item.imdbId);
+    const tmdb = integer(title.item.tmdbId);
+    return {$, title, imdbId: /^tt\d+$/i.test(imdb) ? imdb : "", tmdbIds: tmdb ? [String(tmdb)] : []};
+  }
+  return {
+    $,
+    title,
+    imdbId: extractImdbIdFromHtml(html, cheerio),
+    tmdbIds: extractTmdbIdsFromHtml(html),
+  };
+}
 
 const buildGlobalMovieVixsrcUrls = (
   imdbId: string,
@@ -308,21 +332,10 @@ const getMovieStreams = async (
   signal: AbortSignal
 ): Promise<Stream[]> => {
   const { axios, cheerio, commonHeaders } = providerContext;
-  const pageOrigin = new URL(pageUrl).origin;
-  const res = await axios.get(pageUrl, {
-    headers: {
-      ...commonHeaders,
-      Referer: `${pageOrigin}/`,
-    },
-    timeout: REQUEST_TIMEOUT,
-    signal,
-  });
+  const {title, imdbId, tmdbIds} = await loadPlaybackPage(pageUrl, providerContext, signal);
+  if (title && title.kind !== "movie") return [];
 
-  const html = res.data || "";
-  const imdbId = extractImdbIdFromHtml(html, cheerio);
-  const tmdbIds = extractTmdbIdsFromHtml(html);
-
-  const playerCandidates: { url: string; referer: string }[] = imdbId
+  const playerCandidates: { url: string; referer: string }[] = imdbId && !title
     ? [
         {
           url: `${GUARDAHD_BASE}/index.php?task=set-movie-u&id_imdb=${imdbId}`,
@@ -376,19 +389,8 @@ const getSeriesStreams = async (
   providerContext: ProviderContext,
   signal: AbortSignal
 ): Promise<Stream[]> => {
-  const { axios, cheerio, commonHeaders } = providerContext;
-  const pageOrigin = new URL(pageUrl).origin;
-  const res = await axios.get(pageUrl, {
-    headers: {
-      ...commonHeaders,
-      Referer: `${pageOrigin}/`,
-    },
-    timeout: REQUEST_TIMEOUT,
-    signal,
-  });
-
-  const html = String(res.data || "");
-  const $ = cheerio.load(html);
+  const {$, title, imdbId, tmdbIds} = await loadPlaybackPage(pageUrl, providerContext, signal);
+  if (title && title.kind !== "series") return [];
   const parts = episodeKey.split("-");
   const season = parts[0] || "";
   const selector = season
@@ -422,8 +424,6 @@ const getSeriesStreams = async (
     return extracted;
   }
 
-  const imdbId = extractImdbIdFromHtml(html, cheerio);
-  const tmdbIds = extractTmdbIdsFromHtml(html);
   const fallbackCandidateUrls = buildGlobalSeriesVixsrcUrls(
     imdbId,
     tmdbIds,
@@ -457,7 +457,7 @@ export const getStream = async function ({
 
     if (link.includes("::")) {
       const [rawUrl, episodeKey] = link.split("::");
-      const pageUrl = resolveUrl(rawUrl, baseUrl);
+      const pageUrl = resolveContentPageUrl(rawUrl, baseUrl);
       if (!episodeKey) return [];
       return await getSeriesStreams(pageUrl, episodeKey, providerContext, signal);
     }
@@ -466,7 +466,7 @@ export const getStream = async function ({
       return [];
     }
 
-    const pageUrl = resolveUrl(link, baseUrl);
+    const pageUrl = resolveContentPageUrl(link, baseUrl);
     return await getMovieStreams(pageUrl, providerContext, signal);
   } catch (err) {
     console.error("altadefinizionez stream error", err);
