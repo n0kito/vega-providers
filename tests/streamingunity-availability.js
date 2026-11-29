@@ -33,7 +33,11 @@ const buildTitle = (id, overrides = {}) => ({
   ...overrides,
 });
 
-const createContext = ({ title, playable = false }) => {
+const createContext = ({
+  title,
+  playable = false,
+  playerUrl = "https://vixcloud.co/embed/?token=fixture-token",
+}) => {
   const requests = [];
   const axios = {
     get: async (url) => {
@@ -50,11 +54,10 @@ const createContext = ({ title, playable = false }) => {
       }
       if (url.includes("/it/iframe/")) {
         return {
-          data:
-            '<iframe src="https://vixcloud.co/embed/?token=fixture-token"></iframe>',
+          data: `<iframe src="${playerUrl}"></iframe>`,
         };
       }
-      if (url.startsWith("https://vixcloud.co/embed/?token=")) {
+      if (url === playerUrl) {
         return {
           data: playable
             ? "window.masterPlaylist = { url: 'https://cdn.test/master.m3u8' };"
@@ -76,14 +79,20 @@ const createContext = ({ title, playable = false }) => {
   };
 };
 
-const getFixtureMeta = async (title, playable = false) => {
-  const context = createContext({ title, playable });
+const getFixtureMeta = async (title, playable = false, playerUrl) => {
+  const context = createContext({ title, playable, playerUrl });
+  const link = `${BASE_URL}/it/titles/${title.id}-${title.slug}`;
   const info = await metaModule.getMeta({
-    link: `${BASE_URL}/it/titles/${title.id}-${title.slug}`,
+    link,
     provider: "streamingunity",
     providerContext: context.providerContext,
   });
-  return { info, requests: context.requests };
+  const inventoryContext = createContext({ title, playable, playerUrl });
+  const inventory = await metaModule.getContentInventory({
+    link,
+    providerContext: inventoryContext.providerContext,
+  });
+  return { info, inventory, requests: context.requests, inventoryRequests: inventoryContext.requests };
 };
 
 (async () => {
@@ -144,6 +153,30 @@ const getFixtureMeta = async (title, playable = false) => {
   const released = await getFixtureMeta(buildTitle(4));
   assert.strictEqual(released.info.linkList[0].availabilityStatus, "available");
   assert.strictEqual(released.info.linkList[0].directLinks.length, 1);
+
+  const currentPlayer = "https://vixcloud.cc/embed/801453?token=fixture-token";
+  const available = await getFixtureMeta(
+    buildTitle(7, { status: "Post Production" }), true, currentPlayer,
+  );
+  assert.strictEqual(available.info.linkList[0].availabilityStatus, "available");
+  assert.strictEqual(available.info.linkList[0].directLinks.length, 1);
+  assert.strictEqual(available.inventory.availabilityStatus, "available");
+  assert(available.requests.includes(currentPlayer));
+  assert(available.inventoryRequests.includes(currentPlayer));
+
+  const lookalike = "https://fakevixcloud.cc/embed/801453";
+  const rejected = await getFixtureMeta(
+    buildTitle(8, { status: "Post Production" }), true, lookalike,
+  );
+  assert.strictEqual(rejected.info.linkList[0].availabilityStatus, "upcoming");
+  assert.strictEqual(rejected.inventory.availabilityStatus, "upcoming");
+  assert(!rejected.requests.includes(lookalike));
+  assert(!rejected.inventoryRequests.includes(lookalike));
+  assert.strictEqual(unavailableProbe.inventory.availabilityStatus, "upcoming");
+  for (const item of [explicitUpcoming, futureUpcoming, released]) {
+    assert.strictEqual(item.inventory.availabilityStatus, item.info.linkList[0].availabilityStatus);
+    assert(!item.inventoryRequests.some(url => url.includes("/it/watch/")));
+  }
 
   const expiredSeason = await getFixtureMeta(
     buildTitle(6, {

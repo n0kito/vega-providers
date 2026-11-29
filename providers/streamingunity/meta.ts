@@ -24,6 +24,7 @@ import {
   extractTitleId,
 } from "./utils";
 import { extractVixCloudStreams } from "../animeunity/parsers/stream";
+import { findVixCloudPlayerUrl } from "./vixcloud";
 import { buildStreamingUnityPlaybackLink } from "./playback";
 import {
   resolveTmdbArtworkMetadata,
@@ -388,14 +389,26 @@ const parseAvailabilityDate = (value: unknown): AvailabilityInfo => {
   };
 };
 
-const VIXCLOUD_PLAYABLE_PATTERN =
-  /https?:\/\/[^"'\s]*vixcloud\.co\/(?:embed|playlist)(?:\/\d+|\/?\?)[^"'\s]*/i;
 const ABSOLUTE_IFRAME_PATTERN =
   /https?:\/\/[^"'\s]+\/it\/iframe\/\d+[^"'\s]*/i;
 const RELATIVE_IFRAME_PATTERN = /\/it\/iframe\/\d+[^"'\s]*/i;
 
 const shouldProbeInconsistentUpcoming = (availability: AvailabilityInfo): boolean =>
   availability.hasDate && !availability.isFuture;
+
+const getMovieAvailability = (status: unknown, comingSoon: unknown, releaseDate: unknown) => {
+  const date = parseAvailabilityDate(releaseDate);
+  const explicitlyUpcoming = isEnabledFlag(comingSoon);
+  const upcoming =
+    explicitlyUpcoming ||
+    hasStatusToken(status, UPCOMING_STATUS_TOKENS) ||
+    (!hasStatusToken(status, RELEASED_STATUS_TOKENS) && date.hasDate && date.isFuture);
+  return {
+    date,
+    upcoming,
+    shouldProbe: upcoming && !explicitlyUpcoming && shouldProbeInconsistentUpcoming(date),
+  };
+};
 
 const fetchHtml = async (
   url: string,
@@ -463,21 +476,6 @@ const extractIframeUrlFromHtml = (
   return "";
 };
 
-const extractPlayableVixcloudUrl = (
-  html: string,
-  cheerio: ProviderContext["cheerio"]
-): string => {
-  if (!html) return "";
-  const $ = cheerio.load(html);
-  const iframeSrc = $("iframe[src]").first().attr("src") || "";
-  const normalizedIframeSrc = decodeHtmlEntities(String(iframeSrc || ""));
-  if (normalizedIframeSrc && VIXCLOUD_PLAYABLE_PATTERN.test(normalizedIframeSrc)) {
-    return normalizedIframeSrc;
-  }
-  const directMatch = html.match(VIXCLOUD_PLAYABLE_PATTERN);
-  return directMatch?.[0] ? decodeHtmlEntities(directMatch[0]) : "";
-};
-
 const probeMovieAvailability = async ({
   baseUrl,
   titleId,
@@ -507,7 +505,11 @@ const probeMovieAvailability = async ({
       undefined,
       watchUrl
     );
-    const playableUrl = extractPlayableVixcloudUrl(iframeHtml, cheerio);
+    const $ = cheerio.load(iframeHtml);
+    const playableUrl = findVixCloudPlayerUrl(
+      iframeHtml,
+      $("iframe[src]").first().attr("src")
+    );
     if (!playableUrl) {
       return false;
     }
@@ -800,15 +802,12 @@ export const getContentInventory = async ({
     }))
     .filter((season: any) => Number.isFinite(season.number) && season.number >= 0)
     .sort((left: any, right: any) => left.number - right.number);
-  const releaseDate = title?.release_date_it || title?.release_date;
-  const movieAvailability = parseAvailabilityDate(releaseDate);
-  const movieUpcoming =
-    isEnabledFlag(title?.coming_soon) ||
-    hasStatusToken(title?.status, UPCOMING_STATUS_TOKENS) ||
-    (!hasStatusToken(title?.status, RELEASED_STATUS_TOKENS) &&
-      movieAvailability.hasDate &&
-      movieAvailability.isFuture);
   const isSeries = String(title?.type || "").toLowerCase() === "tv";
+  const movie = getMovieAvailability(
+    title.status, title.coming_soon, title.release_date_it || title.release_date
+  );
+  const playable = !isSeries && movie.shouldProbe &&
+    await probeMovieAvailability({baseUrl, titleId, providerContext, cheerio: providerContext.cheerio});
   return {
     complete: true,
     status: String(title?.status || "").trim(),
@@ -822,7 +821,7 @@ export const getContentInventory = async ({
     seasonsSignature: isSeries ? JSON.stringify(seasonEntries) : undefined,
     availabilityStatus: isSeries
       ? undefined
-      : movieUpcoming
+      : movie.upcoming && !playable
         ? "upcoming"
         : "available",
   };
@@ -962,21 +961,8 @@ export const getMeta = async function ({
     const titleUrl = type === "movie"
       ? buildTitleUrl(titleId, slug, baseUrl)
       : "";
-    const movieAvailability = parseAvailabilityDate(releaseDate);
-    const movieStatus = title?.status;
-    const isExplicitlyComingSoon = isEnabledFlag(title?.coming_soon);
-    const isMovieUpcoming =
-      isExplicitlyComingSoon ||
-      hasStatusToken(movieStatus, UPCOMING_STATUS_TOKENS) ||
-      (!hasStatusToken(movieStatus, RELEASED_STATUS_TOKENS) &&
-        movieAvailability.hasDate &&
-        movieAvailability.isFuture);
-    const shouldProbeMovieAvailability =
-      type === "movie" &&
-      isMovieUpcoming &&
-      !isExplicitlyComingSoon &&
-      shouldProbeInconsistentUpcoming(movieAvailability);
-    const movieProbePromise = purpose === "full" && shouldProbeMovieAvailability
+    const movie = getMovieAvailability(title?.status, title?.coming_soon, releaseDate);
+    const movieProbePromise = purpose === "full" && type === "movie" && movie.shouldProbe
       ? captureAsync(probeMovieAvailability({
           baseUrl,
           titleId,
@@ -1150,7 +1136,7 @@ export const getMeta = async function ({
       const movieProbe = movieProbePromise ? await movieProbePromise : null;
       if (movieProbe && "error" in movieProbe) throw movieProbe.error;
       const hasPlayableMovie = movieProbe?.value || false;
-      const shouldKeepMovieUpcoming = isMovieUpcoming && !hasPlayableMovie;
+      const shouldKeepMovieUpcoming = movie.upcoming && !hasPlayableMovie;
 
       const movieLink: Link = {
         title: "Play",
@@ -1159,9 +1145,9 @@ export const getMeta = async function ({
       };
 
       if (shouldKeepMovieUpcoming) {
-        if (movieAvailability.hasDate && !movieAvailability.isPast) {
-          movieLink.availabilityDate = movieAvailability.date;
-          movieLink.availabilityPrecision = movieAvailability.precision;
+        if (movie.date.hasDate && !movie.date.isPast) {
+          movieLink.availabilityDate = movie.date.date;
+          movieLink.availabilityPrecision = movie.date.precision;
         }
       } else {
         movieLink.directLinks = [

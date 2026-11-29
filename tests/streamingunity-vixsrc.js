@@ -23,7 +23,7 @@ const inertiaHtml = (props) =>
     "&quot;"
   )}"></div>`;
 
-const createContext = (vixCloudHtml, calls) => ({
+const createContext = (vixCloudHtml, calls, player = {}) => ({
   axios: {
     get: async (url) => {
       calls.push(url);
@@ -36,9 +36,14 @@ const createContext = (vixCloudHtml, calls) => ({
         url === `${BASE_URL}/it/iframe/42` ||
         url === `${BASE_URL}/it/iframe/42?episode_id=910&next_episode=1`
       ) {
-        return { data: `<iframe src="${VIXCLOUD_URL}"></iframe>` };
+        const url = player.url || VIXCLOUD_URL;
+        return {
+          data: player.inline
+            ? `<script>window.player = '${url}';</script>`
+            : `<iframe src="${url}"></iframe>`,
+        };
       }
-      if (url === VIXCLOUD_URL) {
+      if (url === (player.url || VIXCLOUD_URL)) {
         if (vixCloudHtml instanceof Error) throw vixCloudHtml;
         return { data: vixCloudHtml };
       }
@@ -131,7 +136,7 @@ const testPlaybackCodec = () => {
   );
 };
 
-const testVixCloudPriority = async () => {
+const testVixCloudPriority = async (player) => {
   const calls = [];
   const link = buildStreamingUnityPlaybackLink(
     `${BASE_URL}/it/titles/42-film`,
@@ -143,12 +148,14 @@ const testVixCloudPriority = async () => {
     signal: new AbortController().signal,
     providerContext: createContext(
       `window.masterPlaylist = {url: 'https://cdn.vixcloud.test/playlist/123'};`,
-      calls
+      calls,
+      player
     ),
   });
 
   assert.strictEqual(streams.length, 2);
   assert(streams.every((stream) => stream.server.startsWith("StreamingUnity VixCloud")));
+  assert(calls.includes(player?.url || VIXCLOUD_URL));
   assert(!calls.includes(VIXSRC_PAGE_URL));
 };
 
@@ -216,6 +223,7 @@ const testSpecialPlaybackPriorityAndFallback = async () => {
 const run = async () => {
   testPlaybackCodec();
   await testVixCloudPriority();
+  await testVixCloudPriority({url: "https://vixcloud.cc/embed/123", inline: true});
   await testVixsrcFallback();
   await testSpecialPlaybackPriorityAndFallback();
   console.log("streamingunity VixSrc: OK");

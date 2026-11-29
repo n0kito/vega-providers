@@ -10,6 +10,7 @@ import {
   resolveUrl,
 } from "./utils";
 import { extractVixCloudStreams } from "../animeunity/parsers/stream";
+import { findVixCloudPlayerUrl } from "./vixcloud";
 import { resolveVixsrcStream } from "../vixsrcExtractor";
 import { deduplicateStreams } from "../streamDedup";
 import {
@@ -99,12 +100,7 @@ const extractIframeSrc = (
     return resolveUrl(decodeHtmlEntities(src), baseUrl);
   }
 
-  const match = html.match(/https?:\/\/[^"'\s]+vixcloud\.co\/embed\/\d+[^"'\s]*/i);
-  if (match?.[0]) {
-    return decodeHtmlEntities(match[0]);
-  }
-
-  return "";
+  return findVixCloudPlayerUrl(html);
 };
 
 const normalizeServerName = (value: string): string => {
