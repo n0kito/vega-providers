@@ -2,8 +2,8 @@
   {
     "display_name": "AnimeUnity",
     "value": "animeunity",
-    "version": "1.3.39",
-    "icon": "https://cdn.jsdelivr.net/gh/nokitom0/vega-providers@main/assets/animeunity.png",
+    "version": "1.3.40",
+    "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/animeunity.png",
     "type": "italy",
     "disabled": false
   },
@@ -11,7 +11,7 @@
     "display_name": "GuardaHD",
     "value": "guardahd",
     "version": "1.6",
-    "icon": "https://cdn.jsdelivr.net/gh/nokitom0/vega-providers@main/assets/guardahd.png",
+    "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/guardahd.png",
     "type": "italy",
     "disabled": true
   },
@@ -19,7 +19,7 @@
     "display_name": "AltadefinizioneZ",
     "value": "altadefinizionez",
     "version": "1.0.23",
-    "icon": "https://cdn.jsdelivr.net/gh/nokitom0/vega-providers@main/assets/altadefinizionez.png",
+    "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/altadefinizionez.png",
     "type": "italy",
     "disabled": false
   },
@@ -27,15 +27,15 @@
     "display_name": "StreamingUnity",
     "value": "streamingunity",
     "catalogManifest": "catalogs/streamingunity/manifest.json",
-    "version": "1.0.35",
-    "icon": "https://cdn.jsdelivr.net/gh/nokitom0/vega-providers@main/assets/streamingunity.png",
+    "version": "1.0.36",
+    "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/streamingunity.png",
     "type": "italy",
     "disabled": false
   },
   {
     "display_name": "StreamCenter",
     "value": "streamcenter",
-    "version": "1.0.42",
+    "version": "1.0.43",
     "icon": "",
     "type": "italy",
     "disabled": false
@@ -44,7 +44,7 @@
     "display_name": "Torrentio",
     "value": "torrentio",
     "version": "1.0.2",
-    "icon": "https://cdn.jsdelivr.net/gh/nokitom0/vega-providers@main/assets/torrentio.png",
+    "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/torrentio.png",
     "type": "global",
     "disabled": false,
     "hasSettings": true
