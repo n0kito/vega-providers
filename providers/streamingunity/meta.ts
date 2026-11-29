@@ -1,5 +1,6 @@
 import type { StreamingCatalogHints } from "./catalogHints";
 import { composedSeasons, withCatalogArtwork, workHints } from "./catalogIndex";
+import { applyArtworkToCard, resolveLiveArtwork } from "./liveArtwork";
 import { loadCatalog } from "./catalogStore";
 import { readArtworkQuality, resizeTmdbArtwork } from "./artworkQuality";
 import { ArtworkCandidate, ContentInventory, Info, Link, ProviderContext } from "../types";
@@ -732,7 +733,7 @@ const buildRelated = (
   sliders: any[],
   baseUrl: string,
   cdnUrl: string
-): Info["related"] | undefined => {
+) => {
   if (!Array.isArray(sliders)) return undefined;
   const relatedSlider = sliders.find(
     (slider) => String(slider?.name || "").toLowerCase() === "related"
@@ -743,7 +744,7 @@ const buildRelated = (
   type RelatedItem = NonNullable<Info["related"]>[number];
 
   const related = titles
-    .map((item): RelatedItem | null => {
+    .map((item): {post: RelatedItem; title: any} | null => {
       if (!item?.id) return null;
       const slug = resolveTitleSlug(item, DEFAULT_LOCALE);
       const link = buildTitleUrl(item.id, slug, baseUrl);
@@ -754,15 +755,15 @@ const buildRelated = (
         "background",
       ]);
       const year = extractYear(item?.release_date || item?.last_air_date);
-      return {
+      return {title: item, post: {
         title: name,
         link,
         image: image || undefined,
         type: String(item?.type || "").toLowerCase() === "tv" ? "series" : "movie",
         year,
-      };
+      }};
     })
-    .filter((item): item is RelatedItem => !!item && !!item.title && !!item.link);
+    .filter((item): item is {post: RelatedItem; title: any} => !!item && !!item.post.title && !!item.post.link);
 
   return related.length > 0 ? related : undefined;
 };
@@ -988,7 +989,11 @@ export const getMeta = async function ({
     // selection, but overlap its requests with missing text/credits resolution.
     const artworkFields: TmdbArtworkField[] = (["logo", "poster", "background"] as const)
       .filter(field => !hints?.artwork?.[field]);
-    const artworkPromise = hints?.providerArtworkOnly || !artworkFields.length ? null : captureAsync(resolveExternalFallbackArtwork({
+    const useLivePreferences = !!catalog && !catalog.titles.has(titleId);
+    const selectedArtwork = useLivePreferences ? resolveLiveArtwork({context: providerContext,
+      title, type, titleId, cdnUrl, fields: artworkFields}) : undefined;
+    const artworkPromise = useLivePreferences || hints?.providerArtworkOnly || !artworkFields.length
+      ? null : captureAsync(resolveExternalFallbackArtwork({
       providerContext,
       title,
       type,
@@ -1064,28 +1069,51 @@ export const getMeta = async function ({
 
     const artworkSources: NonNullable<NonNullable<Info["extra"]>["artworkSources"]> = {...fallbackArtwork.sources};
     const artworkCandidates = {...fallbackArtwork.candidates};
+    const liveArtwork = await selectedArtwork;
+    if (liveArtwork) {
+      const sized = (role: TmdbArtworkField) => {
+        const image = liveArtwork[role];
+        return image?.source === "tmdb" ? resizeTmdbArtwork(image.url, role, quality) : image?.url;
+      };
+      poster = sized("poster") || "";
+      logo = sized("logo") || "";
+      background = sized("background") || "";
+    }
     for (const role of ["poster","logo","background"] as const) {
+      const liveImage = liveArtwork?.[role];
+      if (liveImage) {
+        artworkSources[role] = liveImage.source;
+        // Vega gives a catalog candidate priority over its own enrichment.
+        // Use that presentation marker for the ranked choice, retaining its
+        // real origin in artworkSources.
+        artworkCandidates[role] = [{source: "catalog", url: role === "poster" ? poster : role === "logo" ? logo : background}];
+      }
       const url = hints?.artwork?.[role];
       if (!url) continue;
       artworkSources[role] = "catalog";
       artworkCandidates[role] = [{source: "catalog", url},
         ...(artworkCandidates[role] || []).filter(candidate => candidate.url !== url)];
     }
-    poster = resizeTmdbArtwork(poster, "poster", quality) ?? "";
-    logo = resizeTmdbArtwork(logo, "logo", quality) ?? "";
-    background = resizeTmdbArtwork(background, "background", quality) ?? "";
-    for (const role of ["poster", "logo", "background"] as const) {
-      if (artworkCandidates[role]) {
-        artworkCandidates[role] = artworkCandidates[role].map(candidate => ({
-          ...candidate, url: resizeTmdbArtwork(candidate.url, role, quality) ?? candidate.url,
-        }));
+    if (!liveArtwork) {
+      poster = resizeTmdbArtwork(poster, "poster", quality) ?? "";
+      logo = resizeTmdbArtwork(logo, "logo", quality) ?? "";
+      background = resizeTmdbArtwork(background, "background", quality) ?? "";
+      for (const role of ["poster", "logo", "background"] as const) {
+        if (artworkCandidates[role]) {
+          artworkCandidates[role] = artworkCandidates[role].map(candidate => ({
+            ...candidate, url: resizeTmdbArtwork(candidate.url, role, quality) ?? candidate.url,
+          }));
+        }
       }
     }
     const relatedItems = buildRelated(page?.props?.sliders || [], baseUrl, cdnUrl);
     const relatedCatalog = catalog && relatedItems?.length
-      ? await loadCatalog(providerContext, false, {ids: relatedItems.map(item => extractTitleId(item.link)), cardsOnly: true})
-      : catalog;
-    const related = relatedItems?.map(item => withCatalogArtwork(item, relatedCatalog, quality));
+      ? await loadCatalog(providerContext, false, {ids: relatedItems.map(item => extractTitleId(item.post.link)), cardsOnly: true})
+      : undefined;
+    const related = relatedItems && (purpose === "full"
+      ? await Promise.all(relatedItems.map(({post, title}) =>
+          applyArtworkToCard(post, {title, cdnUrl}, providerContext, relatedCatalog, quality)))
+      : relatedItems.map(({post}) => withCatalogArtwork(post, relatedCatalog, quality)));
 
     let linkList: Link[] = [];
     let episodesCount: number | undefined = undefined;
@@ -1222,8 +1250,8 @@ export const getMeta = async function ({
           dub: title?.dub_ita || undefined,
         },
         mappings: aniBridgeExtra.mappings,
-        artworkSources: hints?.artwork ? artworkSources : fallbackArtwork.sources,
-        artworkCandidates: hints?.artwork || fallbackArtwork.candidates ? artworkCandidates : undefined,
+        artworkSources: liveArtwork || hints?.artwork ? artworkSources : fallbackArtwork.sources,
+        artworkCandidates: liveArtwork || hints?.artwork || fallbackArtwork.candidates ? artworkCandidates : undefined,
         meta: {
           status: title?.status || undefined,
           type: title?.type || undefined,

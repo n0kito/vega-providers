@@ -538,6 +538,13 @@ Defaults are `w500`, `w1280`, `w300` and `w300` respectively. Refresh the page
 to see the new choice. StreamCenter applies these settings to its StreamingUnity
 routes.
 
+Titles absent from a verified local catalog use Cinema's source and language
+priorities for posters, logos and backgrounds. Cards obtain external IDs from
+the live title page when the list response omits them. The chosen artwork is
+cached locally, and catalog entries keep using their bundled links. Vega
+3.3.22 gives the ranked Info and Home banner artwork priority over its own
+fallbacks. This uses the existing catalog format.
+
 Run `npm run test:streamingunity:catalog` after building the provider bundles.
 The fixtures use the `zstd` command. Set `STREAMINGUNITY_TEST_RELEASE=1` to
 exercise the public release with the bundled provider.

@@ -47,7 +47,7 @@ const imageUrl = (path: unknown, size: TmdbImageSize = "original") => {
     : undefined;
 };
 
-const originalLocale = (language: unknown): string | undefined => {
+export const originalLocale = (language: unknown): string | undefined => {
   const code = text(language)?.toLowerCase();
   if (!code || !/^[a-z]{2}$/.test(code)) return undefined;
   const regions: Record<string, string> = {

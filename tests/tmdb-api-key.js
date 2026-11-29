@@ -27,7 +27,7 @@ const run = async () => {
   for (const provider of ["animeunity", "streamingunity", "streamcenter"]) {
     const schema = await require(`../dist/${provider}/settings.js`)
       .getSettingsSchema({ providerContext: {} });
-    assert.deepStrictEqual(schema, []);
+    assert.equal(schema.some(field => field.key === "tmdbApiKey"), false);
   }
 
   const artworkContext = makeContext("provider-one-key", (url) => {

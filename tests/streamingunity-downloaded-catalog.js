@@ -166,6 +166,80 @@ test("both Home catalogues wait for one verified download and reuse it on restar
   assert.ok(!h.reads.some(key => /:w\d+:\d+$/.test(key)));
 });
 
+test("unindexed cards and Info use Cinema priorities and share the selected poster", async () => {
+  const h = harness();
+  const ctx = h.context();
+  const baseGet = ctx.axios.get;
+  const persistent = new Map();
+  ctx.cache = {getString: key => persistent.get(key), setString: (key, value) => persistent.set(key, value)};
+  h.store.set("tmdbApiKey", "fixture-key");
+  h.store.set("streamingunityArtworkQuality:poster", "w780");
+  const sparse = {id: 31, name: "Nuovo film", slug: "nuovo-film", type: "movie", images: [
+    {type: "poster", lang: "it", url: poster("live-it")}, {type: "logo", lang: "it", url: poster("live-logo")},
+  ]};
+  const title = {...sparse, tmdb_id: 131, tvdb_id: 221, imdb_id: "tt1234567", original_language: "ja",
+    plot: "Trama", genres: ["Drama"], main_actors: [{name:"Attore"}], runtime: 100, score: 7, release_date: "2025-01-01"};
+  const link = "https://streamingunity.test/it/titles/31-nuovo-film";
+  const urls = [];
+  const apiImage = (file, lang) => ({file_path: "/" + file, iso_639_1: lang});
+  ctx.axios.get = async (url, options) => {
+    urls.push(url);
+    if (url.includes("/browse/") || url.includes("/search?")) return {data:{titles:[source,sparse]}};
+    if (url === link) return {data: inertia({title})};
+    if (url === "https://api.themoviedb.org/3/movie/131") return {data:{original_language:"ja"}};
+    if (url === "https://api.themoviedb.org/3/movie/131/images") return {data:{
+      posters:[apiImage("neutral.jpg",null), apiImage("original.jpg","ja"), apiImage("italian.jpg","it")],
+      logos:[apiImage("foreign.png","fr")], backdrops:[apiImage("localized.jpg","en")],
+    }};
+    if (url.includes("thetvdb.com/")) return {data:`<a href="/movies/film/edit">Edit</a>
+      <div id="artwork-backgrounds"><a class="lightbox" rel="artwork_15" data-id="background-en"
+      href="https://artworks.thetvdb.com/banners/v4/movie/221/backgrounds/en.jpg"></a></div>`};
+    return baseGet(url, options);
+  };
+
+  const row = centerCatalog.catalog.find(item => item.title === "Film e serie · Di tendenza");
+  const selected = "https://image.tmdb.org/t/p/w780/italian.jpg";
+  const home = await direct.getPosts({...args,providerContext:ctx});
+  assert.deepEqual(home.map(post => post.image), [poster("first"), selected]);
+  assert.equal(urls.filter(url => url === link).length,1,"sparse card hydrates the external IDs once");
+  assert.equal(urls.filter(url => url.includes("/movie/131/images")).length,1);
+  assert.equal(urls.some(url => url.includes("/33") || url.includes("/99")),false);
+
+  const search = await direct.getSearchPosts({...args,searchQuery:"film",providerContext:ctx});
+  const centerHome = await center.getPosts({...args,providerValue:"streamcenter",filter:row.filter,providerContext:ctx});
+  assert.equal(search[1].image,selected);
+  assert.equal(centerHome[1].image,selected);
+  assert.equal(urls.filter(url => url === link).length,1,"search and StreamCenter reuse the saved choice");
+
+  for (const [module, provider, target] of [[directMeta,"streamingunity",link],
+    [centerMeta,"streamcenter",centerHome[1].link]]) {
+    const info = await module.getMeta({link:target,provider,purpose:"hero",providerContext:ctx});
+    assert.equal(info.poster,selected);
+    assert.equal(info.logo,poster("live-logo"),"StreamingUnity precedes TVDB when TMDB has no eligible logo");
+    assert.equal(info.background,"https://artworks.thetvdb.com/banners/v4/movie/221/backgrounds/en.jpg");
+    assert.deepEqual(info.extra.artworkSources,{poster:"tmdb",logo:"provider",background:"tvdb"});
+    assert.deepEqual(info.extra.artworkCandidates.logo,[{source:"catalog",url:info.logo}]);
+  }
+  assert.equal(urls.filter(url => url.includes("/movie/131/images")).length, 1,"Info shares TMDB inventory and the cached poster");
+});
+
+test("no-key TMDB lookup ignores an unlabeled backdrop and accepts a confirmed neutral one", async () => {
+  const {resolveLiveArtwork} = require("../dist/streamingunity/liveArtwork");
+  const gallery = (name, language) => `<title>The Movie Database</title><li class="card" data-image-id="${name}">
+    ${language === undefined ? "" : `<input data-language="${language}">`}
+    <a href="https://image.tmdb.org/t/p/original/${name}.jpg">image</a></li>`;
+  const requests = [];
+  const context = {cheerio, axios:{get: async url => {
+    requests.push(url);
+    if (url.includes("/images/backdrops")) return {data:`<ul>${gallery("unlabeled")}${gallery("english","en")}${gallery("neutral","xx")}</ul>`};
+    throw new Error("Unexpected request");
+  }}};
+  const chosen = await resolveLiveArtwork({context,title:{tmdb_id:925},titleId:"19",type:"movie",
+    cdnUrl:"https://cdn.streamingunity.test",fields:["background"]});
+  assert.deepEqual(chosen.background,{source:"tmdb",url:"https://image.tmdb.org/t/p/original/neutral.jpg"});
+  assert.deepEqual(requests,["https://www.themoviedb.org/movie/925/images/backdrops?language=xx-XX"]);
+});
+
 test("old snapshot remains active across corrupt and interrupted updates; valid revisions replace it", async () => {
   const h = harness();
   const old = await loadCatalog(h.context(), true);

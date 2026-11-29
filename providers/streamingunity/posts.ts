@@ -1,5 +1,5 @@
 import { Post, ProviderContext } from "../types";
-import { withCatalogArtwork } from "./catalogIndex";
+import { applyArtworkToCard } from "./liveArtwork";
 import { loadCatalog } from "./catalogStore";
 import { readArtworkQuality } from "./artworkQuality";
 import {
@@ -179,6 +179,8 @@ const findSlider = (sliders: any[], key: string): any | null => {
   );
 };
 
+const liveSources = new WeakMap<Post, {title: any; cdnUrl: string}>();
+
 const mapTitleToPost = (
   title: any,
   baseUrl: string,
@@ -194,11 +196,13 @@ const mapTitleToPost = (
     "background",
   ]);
   if (!name || !link || !image) return null;
-  return {
+  const post = {
     title: name,
     link,
     image,
   };
+  liveSources.set(post, {title, cdnUrl});
+  return post;
 };
 
 const mapTitlesToPosts = (
@@ -682,5 +686,8 @@ async function withSelectedArtwork(live: Promise<Post[]>, context: ProviderConte
   ]);
   if (signal?.aborted || !posts.length) return [];
   const catalog = await loadCatalog(context, true, {ids: posts.map(post => extractTitleId(post.link)), cardsOnly: true});
-  return signal?.aborted ? [] : posts.map(post => withCatalogArtwork(post, catalog, quality));
+  if (signal?.aborted) return [];
+  const decorated = await Promise.all(posts.map(post =>
+    applyArtworkToCard(post, liveSources.get(post), context, catalog, quality, signal)));
+  return signal?.aborted ? [] : decorated;
 }
