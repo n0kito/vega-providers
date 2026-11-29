@@ -10,6 +10,7 @@ export type EpisodeRangeRequest = {
   end?: number;
   mappingDescriptor?: string;
   recordAligned?: boolean;
+  language?: string;
 };
 
 export type EpisodeFetchRange = {
@@ -66,6 +67,7 @@ export const parseEpisodeRangeRequest = (value: string): EpisodeRangeRequest | n
     end,
     ...(mappingDescriptor ? { mappingDescriptor } : {}),
     ...(recordAligned ? { recordAligned: true } : {}),
+    ...(/^[a-z]{3}$/.test(parts[5] || "") ? {language: parts[5]} : {}),
   };
 };
 

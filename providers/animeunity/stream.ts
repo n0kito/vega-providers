@@ -6,15 +6,15 @@ import {
   extractVixCloudStreams,
   normalizeUrl,
 } from "./parsers/stream";
-import { DEFAULT_BASE_HOST, STREAM_HEADERS, TIMEOUTS } from "./config";
+import { STREAM_HEADERS, TIMEOUTS } from "./config";
 import { deduplicateStreams } from "../streamDedup";
-
-function normalizeBaseUrl(value: string): string {
-  return value.replace(/\/+$/, "");
-}
+import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
+import { getCxTitle, isPositiveId } from "./cxSource";
+import { resolveCxVideoTitle } from "./cxCompatibility";
 
 export const getStream = async function ({
   link,
+  signal,
   providerContext,
 }: {
   link: string;
@@ -24,26 +24,41 @@ export const getStream = async function ({
 }): Promise<Stream[]> {
   try {
     const { axios } = providerContext;
-    const resolved =
-      (await providerContext.getBaseUrl("animeunity")) || DEFAULT_BASE_HOST;
-    const baseHost = normalizeBaseUrl(resolved);
+    if (signal?.aborted) return [];
+    const baseHost = await resolveAnimeUnityOrigin(providerContext);
     const headers = {
       ...STREAM_HEADERS,
       Referer: `${baseHost}/`,
     };
-    const embedRes = await axios.get(`${baseHost}/embed-url/${link}`, {
+    let referer = `${baseHost}/embed-url/${link}`;
+    let embedCandidate: string;
+    if (isCxSource(baseHost)) {
+      const videoId = /^\d+$/.test(link) ? Number(link) : 0;
+      if (!isPositiveId(videoId)) return [];
+      const animeId = await resolveCxVideoTitle(providerContext, videoId, signal);
+      if (!animeId) return [];
+      const props = await getCxTitle(baseHost, animeId, providerContext, "", videoId, signal);
+      if (props.video?.is_hidden || !props.embedUrl) return [];
+      const player = new URL(props.embedUrl, baseHost);
+      if (player.protocol !== "https:" || !/^(?:www\.)?vixcloud\.(?:co|cc)$/.test(player.hostname)) return [];
+      embedCandidate = player.href;
+      referer = `${baseHost}/anime/${props.anime.id}-${encodeURIComponent(props.anime.slug)}/${videoId}`;
+    } else {
+      const embedRes = await axios.get(referer, {
       headers,
       timeout: TIMEOUTS.LONG,
       validateStatus: () => true,
       maxRedirects: 0,
-    });
+      signal,
+      });
 
     const location = embedRes.headers?.location;
     const rawEmbed = typeof embedRes.data === "string" ? embedRes.data.trim() : "";
-    const embedCandidate =
+    embedCandidate =
       (location && location.startsWith("http") && location) ||
       extractFirstUrl(rawEmbed) ||
       rawEmbed;
+    }
     const embedUrl = normalizeUrl(embedCandidate);
 
     if (!embedUrl || !embedUrl.startsWith("http")) {
@@ -53,9 +68,10 @@ export const getStream = async function ({
     const pageRes = await axios.get(embedUrl, {
       headers: {
         ...headers,
-        Referer: `${baseHost}/embed-url/${link}`,
+        Referer: referer,
       },
       timeout: TIMEOUTS.LONG,
+      signal,
     });
 
     const pageHtml = typeof pageRes.data === "string" ? pageRes.data : "";

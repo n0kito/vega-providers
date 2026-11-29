@@ -1,6 +1,8 @@
 import { ProviderContext } from "../types";
 import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { buildEpisodeFetchRanges } from "./episodeRanges";
+import { isCxSource } from "./sourceOrigin";
+import { getCxEpisodeRange } from "./cxEpisodes";
 
 export type AnimeUnityEpisodeSpan = {
   label: string;
@@ -42,6 +44,12 @@ export async function fetchAnimeUnityEpisodeRecords({
   start?: number;
   end?: number;
 }): Promise<AnimeUnityEpisodeRecord[]> {
+  if (isCxSource(baseHost)) {
+    const {rows} = await getCxEpisodeRange(baseHost, {animeId, start, end}, providerContext);
+    return rows.filter(row => row.sourceStart >= start && row.sourceEnd <= end).map(raw => ({
+      id: String(raw.id), label: raw.number, start: raw.sourceStart, end: raw.sourceEnd, raw,
+    }));
+  }
   const records: AnimeUnityEpisodeRecord[] = [];
   const seen = new Set<string>();
   const ranges = buildEpisodeFetchRanges(

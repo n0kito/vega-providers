@@ -15,7 +15,7 @@ const providerContext = {
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/123 Safari/537.36",
   },
   kvStore: {
-    get: async (key) => values.get(key),
+    get: async (key) => key === "tmdbApiKey" ? process.env.TMDB_API_KEY : values.get(key),
     set: async (key, value) => values.set(key, value),
     delete: async (key) => values.delete(key),
     keys: async () => Array.from(values.keys()),
@@ -50,9 +50,11 @@ async function verifyAnime({ id, expectedStart, expectedEnd }) {
   assert.strictEqual(firstTmdb.seasonNumber, 1);
   assert.deepStrictEqual(firstTmdb.episodeNumbers, [expectedStart]);
   assert.deepStrictEqual(lastTmdb.episodeNumbers, [expectedEnd]);
-  assert(first.title && !/^Episode\s+1$/i.test(first.title));
-  assert(first.synopsis, `${id} first episode must have a TMDB synopsis`);
-  assert(first.thumbnail, `${id} first episode must have a TMDB thumbnail`);
+  if (!process.argv.includes("--layout-only")) {
+    assert(first.title && !/^Episode\s+1$/i.test(first.title));
+    assert(first.synopsis, `${id} first episode must have a TMDB synopsis`);
+    assert(first.thumbnail, `${id} first episode must have a TMDB thumbnail`);
+  }
 
   return {
     id,

@@ -509,6 +509,33 @@ StreamingUnity accepts optional catalog hints scoped to the provider title ID.
 Episode hints use the provider episode ID and can additionally verify the source
 title. Clients without catalog support continue to use the live provider.
 
+#### AnimeUnity CX compatibility
+
+AnimeUnity and the corresponding StreamCenter routes read the CX public
+catalog, calendar, title and episode endpoints. Show IDs, the audio of
+each episode video and the existing AniBridge mapping determine playback
+and enrichment. The public title page supplies a fresh player URL.
+The calendar includes the site's release timestamps, SUB/ITA variants and
+airing status. If TMDB cannot return a season layout, verified episode counts
+keep the Pokémon Advanced and Jujutsu Kaisen mappings stable.
+
+The provider uses two compact files in `catalogs/animeunity`. The first
+resolves video IDs already stored by older versions of Vega and matches
+retired title IDs by shared video IDs. It also fills in the AniList and MAL
+IDs omitted from the public lists so artwork can be resolved without opening
+each title page. The second supplies the Favorites ordering, which the public
+archive API does not expose as a sort.
+To regenerate them from the verified local source checkpoints, run
+`python scripts/build-animeunity-cx-catalog.py PATH_TO_DATABASE`.
+Use `--archive-json` to supply a complete, more recent CX archive for the
+Favorites ranking. New video IDs are also remembered from live episode
+inventories on the device.
+
+After building, run `npm run test:animeunity:pokemon:live` and
+`npm run test:animeunity:jujutsu:live` with `TMDB_API_KEY` set to test the
+localized episode metadata. Pass `-- --layout-only` to test the mappings
+with no TMDB API credentials.
+
 #### JSON catalog for Vega providers
 
 Vega's StreamingUnity provider and the StreamingUnity routes in StreamCenter

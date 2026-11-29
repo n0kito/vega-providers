@@ -7,7 +7,10 @@ import {
   RelatedItem,
 } from "./parsers/meta";
 import { buildAnimeLink, normalizeImageUrl } from "./utils";
-import { DEFAULT_BASE_HOST, DEFAULT_HEADERS, TIMEOUTS } from "./config";
+import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
+import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
+import { cxLanguageFromLink, cxSlugFromLink, getCxTitle, normalizeCxTitle } from "./cxSource";
+import { resolveCxLegacyAudio } from "./cxCompatibility";
 import { AnimeUnityArtwork, resolveAniZipArtwork } from "./artwork";
 import { resolveAnimeUnityCinemetaMetadata } from "./cinemeta";
 import { resolveAnimeUnityTrailer } from "./trailers";
@@ -25,13 +28,25 @@ import {
 } from "./tmdb";
 import { resolveTvdbArtworkMetadata } from "./tvdb";
 import { deduplicateAnimeVariantPosts } from "./variants";
-import { buildTmdbSeasonEpisodeLinks } from "./seasonLinks";
+import { buildTmdbSeasonEpisodeLinks, getOfflineSeasonLayout } from "./seasonLinks";
 import { fetchAnimeUnityEpisodeRecords } from "./episodeRecords";
 import { resolveAnimeLogoFallback } from "./logoFallback";
 import { hasConflictingArtworkTargets, verifyArtworkTargets } from "./artworkTargetValidation";
 
-function normalizeBaseUrl(value: string): string {
-  return value.replace(/\/+$/, "");
+async function readTitleInfo(
+  baseHost: string, animeId: number, link: string, context: ProviderContext,
+) {
+  if (!isCxSource(baseHost)) {
+    const response = await context.axios.get(`${baseHost}/info_api/${animeId}/`, {
+      headers: DEFAULT_HEADERS, timeout: TIMEOUTS.LONG,
+    });
+    return response.data;
+  }
+  const slug = cxSlugFromLink(link);
+  const props = await getCxTitle(baseHost, animeId, context, slug);
+  const language = cxLanguageFromLink(link) ||
+    (props.anime.id !== animeId ? await resolveCxLegacyAudio(context, animeId) : undefined);
+  return normalizeCxTitle(props, language);
 }
 
 /** Cheap status/count check that deliberately skips external metadata lookups. */
@@ -44,14 +59,8 @@ export const getContentInventory = async ({
 }): Promise<ContentInventory> => {
   const animeId = extractAnimeId(link);
   if (!animeId) throw new Error("Invalid AnimeUnity anime id");
-  const baseHost = normalizeBaseUrl(
-    (await providerContext.getBaseUrl("animeunity")) || DEFAULT_BASE_HOST
-  );
-  const response = await providerContext.axios.get(
-    `${baseHost}/info_api/${animeId}/`,
-    { headers: DEFAULT_HEADERS, timeout: TIMEOUTS.LONG }
-  );
-  const info = response.data;
+  const baseHost = await resolveAnimeUnityOrigin(providerContext);
+  const info = await readTitleInfo(baseHost, animeId, link, providerContext);
   const count = Number(info?.episodes_count);
   if (!info || !Number.isFinite(count) || count < 0) {
     throw new Error("Incomplete AnimeUnity content inventory");
@@ -60,7 +69,7 @@ export const getContentInventory = async ({
   return {
     complete: true,
     status: String(info.status || "").trim(),
-    episodesCount: count,
+    episodesCount: info.sourceEpisodeCount ?? count,
     availabilityStatus: parsed.linkList[0]?.availabilityStatus,
   };
 };
@@ -131,13 +140,11 @@ async function resolveSeasonMappedLinks({
     seasonMappedLinkList.length > 0;
   if (needsTmdbSeasonLayout) {
     const tmdbTarget = selectPrimaryTmdbId(mappingResolution, false);
-    const tmdbSeasons =
-      tmdbTarget?.type === "tv"
-        ? await resolveTmdbSeasonLayout({
-            providerContext,
-            id: tmdbTarget.id,
-          })
-        : null;
+    const liveLayout = tmdbTarget?.type === "tv"
+      ? await resolveTmdbSeasonLayout({providerContext, id: tmdbTarget.id})
+      : null;
+    const tmdbSeasons = liveLayout?.length ? liveLayout
+      : tmdbTarget?.type === "tv" ? getOfflineSeasonLayout(animeId, tmdbTarget.id) : undefined;
     if (tmdbSeasons?.length) {
       const mappedSeasonNumbers = new Set(
         mappingResolution.targets
@@ -168,7 +175,7 @@ async function resolveSeasonMappedLinks({
             baseHost,
             animeId,
             totalCount: declaredEpisodeCount,
-          })
+          }).catch(() => undefined)
         : undefined;
       seasonMappedLinkList = buildTmdbSeasonEpisodeLinks({
         animeId,
@@ -212,7 +219,7 @@ async function resolveRelatedImages(
   baseHost: string,
 ): Promise<Info["related"]> {
   const resolvedItems = await mapWithConcurrency(items, 6, async (item) => {
-    if (!item.id) return item;
+    if (!item.id || isCxSource(baseHost)) return item;
     try {
       const detailRes = await axios.get(`${baseHost}/info_api/${item.id}/`, {
         headers: DEFAULT_HEADERS,
@@ -290,21 +297,16 @@ export const getMeta = async function ({
 }): Promise<Info> {
   try {
     const { axios, cheerio } = providerContext;
-    const resolved =
-      (await providerContext.getBaseUrl("animeunity")) || DEFAULT_BASE_HOST;
-    const baseHost = normalizeBaseUrl(resolved);
-    const animeId = extractAnimeId(link);
-    if (!animeId) {
+    const baseHost = await resolveAnimeUnityOrigin(providerContext);
+    const requestedId = extractAnimeId(link);
+    if (!requestedId) {
       throw new Error("Invalid anime id");
     }
 
-    const infoRes = await axios.get(`${baseHost}/info_api/${animeId}/`, {
-      headers: DEFAULT_HEADERS,
-      timeout: TIMEOUTS.LONG,
-    });
-    const info = infoRes.data || {};
+    const info = await readTitleInfo(baseHost, requestedId, link, providerContext) || {};
+    const animeId: number = isCxSource(baseHost) ? info.id : requestedId;
     let animeFromHtml: any = null;
-    if (purpose !== "hero") {
+    if (purpose !== "hero" && !isCxSource(baseHost)) {
       try {
         const htmlRes = await axios.get(
           `${baseHost}/anime/${animeId}-${info?.slug || ""}`,
@@ -357,6 +359,7 @@ export const getMeta = async function ({
     const providerArtwork = {
       poster: metaPayload.poster,
       background: metaPayload.background,
+      logo: info.images?.logo || undefined,
     };
     const tmdbFields: Array<"logo" | "poster" | "background"> = [
       "logo",
@@ -477,8 +480,10 @@ export const getMeta = async function ({
       tagKeys: metaPayload.tagKeys,
       genres: metaPayload.genres,
       rating: metaPayload.rating,
+      year: isCxSource(baseHost) ? info.year : undefined,
+      runtime: isCxSource(baseHost) && info.runtime > 0 ? `${Math.round(info.runtime / 60)} min` : undefined,
       studio: metaPayload.studio || "",
-      episodesCount: metaPayload.episodesCount,
+      episodesCount: info.sourceEpisodeCount ?? metaPayload.episodesCount,
       extra: {
         ...metaPayload.extra,
         ids: {
@@ -487,9 +492,24 @@ export const getMeta = async function ({
         },
         mappings: aniBridgeExtra.mappings,
         artworkSources,
+        ...(isCxSource(baseHost) ? {animeunity: {
+          japaneseTitle: info.title_ja || undefined,
+          italianTitle: info.title_it || undefined,
+          nextEpisode: info.next_episode_number ?? undefined,
+          declaredEpisodeCount: info.total_episodes ?? undefined,
+          adult: typeof info.is_adult === "boolean" ? info.is_adult : undefined,
+          posterColor: info.poster_color || undefined,
+          audio: Array.isArray(info.variants) ? info.variants : undefined,
+          imageVariants: info.image_variants || undefined,
+        }} : {}),
       },
       related,
-      linkList: seasonLinksResult.value,
+      linkList: seasonLinksResult.value.map(group => {
+        if (!group.episodesLink || !info.preferredAudio) return group;
+        const parts = group.episodesLink.split("|");
+        parts[5] = info.preferredAudio;
+        return {...group, episodesLink: parts.map(part => part ?? "").join("|")};
+      }),
     };
   } catch (err) {
     console.error("animeunity meta error", err);
@@ -533,14 +553,8 @@ export const getArtwork = async function ({
     let info: any = null;
     let inferredIsMovie = hints?.isMovie;
     if (!hintedAnilistId && !hintedMalId) {
-      const resolved =
-        (await providerContext.getBaseUrl("animeunity")) || DEFAULT_BASE_HOST;
-      const baseHost = normalizeBaseUrl(resolved);
-      const infoRes = await axios.get(`${baseHost}/info_api/${animeId}/`, {
-        headers: DEFAULT_HEADERS,
-        timeout: TIMEOUTS.LONG,
-      });
-      info = infoRes.data || {};
+      const baseHost = await resolveAnimeUnityOrigin(providerContext);
+      info = await readTitleInfo(baseHost, animeId, link, providerContext) || {};
       inferredIsMovie = buildMetaFromInfo(
         info,
         baseHost,
@@ -562,14 +576,8 @@ export const getArtwork = async function ({
           mappingResolution.ids.tmdbMovieIds.length > 0;
     if (!info && hasConflictingArtworkTargets(mappingResolution, isMovie)) {
       try {
-        const baseHost = normalizeBaseUrl(
-          (await providerContext.getBaseUrl("animeunity")) || DEFAULT_BASE_HOST,
-        );
-        const infoRes = await axios.get(`${baseHost}/info_api/${animeId}/`, {
-          headers: DEFAULT_HEADERS,
-          timeout: TIMEOUTS.LONG,
-        });
-        info = infoRes.data || {};
+        const baseHost = await resolveAnimeUnityOrigin(providerContext);
+        info = await readTitleInfo(baseHost, animeId, link, providerContext) || {};
       } catch (_) {
         // Without a title the conflicting IDs will be excluded below.
       }
@@ -580,6 +588,16 @@ export const getArtwork = async function ({
       isMovie,
       titles: [info?.title_eng, info?.title, info?.title_it],
     });
+    const sourceImages = async () => {
+      if (info?.images) return info.images;
+      const origin = await resolveAnimeUnityOrigin(providerContext);
+      if (!isCxSource(origin)) return {};
+      try {
+        return (await readTitleInfo(origin, animeId, link, providerContext))?.images || {};
+      } catch {
+        return {};
+      }
+    };
     if (fields.length === 1 && fields[0] === "logo" && failedUrls.length > 0) {
       const logo = await resolveAnimeLogoFallback({
         providerContext,
@@ -590,7 +608,11 @@ export const getArtwork = async function ({
         tvdbTarget: selectPrimaryTvdbTarget(artworkMapping, isMovie),
         failedUrls,
       });
-      return { logo, resolved: true };
+      const providerLogo = logo ? undefined : (await sourceImages()).logo;
+      return {
+        logo: logo || (providerLogo && !failedUrls.includes(providerLogo) ? providerLogo : undefined),
+        resolved: true,
+      };
     }
     const tmdb = await resolveAnimeTmdbMetadata({
       providerContext,
@@ -611,10 +633,11 @@ export const getArtwork = async function ({
             fields: missingFields,
           })
         : null;
+    const images = missingFields.some(field => !tvdb?.[field]) ? await sourceImages() : {};
     return {
-      logo: tmdb?.logo || tvdb?.logo,
-      poster: tmdb?.poster || tvdb?.poster,
-      background: tmdb?.background || tvdb?.background,
+      logo: tmdb?.logo || tvdb?.logo || (fields.includes("logo") ? images.logo : undefined),
+      poster: tmdb?.poster || tvdb?.poster || (fields.includes("poster") ? images.poster : undefined),
+      background: tmdb?.background || tvdb?.background || (fields.includes("background") ? images.banner : undefined),
       resolved: true,
     };
   } catch (_) {

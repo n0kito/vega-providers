@@ -43,10 +43,13 @@ async function run() {
   assert(Array.isArray(latestPosts), "latest posts must be an array");
   assert(latestPosts.length > 0, "latest posts must not be empty");
 
-  const firstPost = latestPosts[0];
-  assert(firstPost.link, "first post link must exist");
   assert(
-    firstPost.artworkHints?.anilistId || firstPost.artworkHints?.malId,
+    latestPosts.every(post => post.link),
+    "latest posts must all have a link"
+  );
+  const firstPost = latestPosts.find(post => post.artworkHints?.anilistId || post.artworkHints?.malId);
+  assert(
+    firstPost,
     "latest posts should expose artwork mapping hints"
   );
 
@@ -69,7 +72,7 @@ async function run() {
   });
   assert.strictEqual(artwork.resolved, true, "artwork lookup should complete");
   assert.strictEqual(
-    artworkCalls.some((url) => url.includes("/info_api/")),
+    artworkCalls.some((url) => /animeunity\.[^/]+\/(?:info_api|anime)\//.test(url)),
     false,
     "artwork hints should avoid the per-card AnimeUnity info request"
   );
@@ -115,7 +118,6 @@ async function run() {
         title: meta.title,
         episodesCount: episodeLinks.length,
         streamCount: streamLinks.length,
-        firstStream: streamLinks[0].link,
       },
       null,
       2

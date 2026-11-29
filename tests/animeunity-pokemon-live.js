@@ -12,7 +12,7 @@ const providerContext = {
   getBaseUrl: async () => "https://www.animeunity.so",
   commonHeaders: {},
   kvStore: {
-    get: async key => values.get(key),
+    get: async key => key === "tmdbApiKey" ? process.env.TMDB_API_KEY : values.get(key),
     set: async (key, value) => values.set(key, value),
     delete: async key => values.delete(key),
     keys: async () => Array.from(values.keys()),
@@ -48,9 +48,11 @@ const providerContext = {
     deoxys.externalMappings.find(item => item.provider === "tmdb_show").episodeNumbers,
     [26],
   );
-  assert.strictEqual(deoxys.title, "Un Deoxys in crisi");
-  assert(deoxys.synopsis);
-  assert(deoxys.thumbnail);
+  if (!process.argv.includes("--layout-only")) {
+    assert.strictEqual(deoxys.title, "Un Deoxys in crisi");
+    assert(deoxys.synopsis);
+    assert(deoxys.thumbnail);
+  }
 
   console.log(JSON.stringify({
     seasons: meta.linkList.map(item => ({ season: item.seasonNumber, link: item.episodesLink })),

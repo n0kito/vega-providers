@@ -26,6 +26,8 @@ import {
   deduplicateAnimeVariantPosts,
 } from "./variants";
 import { pickDailyStablePage } from "../utils/stableRandom";
+import { getCxPosts } from "./cxPosts";
+import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
 
 const PAGE_SIZE = 30;
 
@@ -660,6 +662,8 @@ export const getPosts = async function ({
 }): Promise<Post[]> {
   try {
     if (signal?.aborted) return [];
+    const origin = await resolveAnimeUnityOrigin(providerContext);
+    if (isCxSource(origin)) return await getCxPosts(origin, filter, page, providerContext, signal);
     const parsed = parseFilterParams(filter);
     switch (parsed.key) {
       case "latest":
@@ -715,6 +719,12 @@ export const getSearchPosts = async function ({
   providerContext: ProviderContext;
 }): Promise<Post[]> {
   if (signal?.aborted) return [];
+  const query = (searchQuery || "").trim();
+  if (!query) return [];
+  const origin = await resolveAnimeUnityOrigin(providerContext);
+  if (isCxSource(origin)) {
+    return getCxPosts(origin, "archive?title=" + encodeURIComponent(query), page, providerContext, signal);
+  }
   const { axios } = providerContext;
   const { baseHost } = await resolveBaseUrls(providerContext);
   const session = await getCachedSession(axios, baseHost);

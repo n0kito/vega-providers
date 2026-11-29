@@ -16,6 +16,16 @@ export interface Post {
   image: string;
   provider?: string;
   day?: string;
+  calendar?: {
+    releaseTime?: string;
+    nextEpisode?: string;
+    airedEpisodes: Array<{number: string; videos: Array<{id: number}>}>;
+    pausedUntil?: string;
+    isLate: boolean;
+    isAired: boolean;
+    isNextAiring: boolean;
+    isDailyRelease: boolean;
+  };
   episodeLabel?: string;
   episodeLabelKey?: string;
   episodeLabelParams?: I18nParams;
@@ -99,6 +109,16 @@ export interface Info {
   studio?: string;
   episodesCount?: number;
   extra?: {
+    animeunity?: {
+      japaneseTitle?: string;
+      italianTitle?: string;
+      nextEpisode?: string | number;
+      declaredEpisodeCount?: number;
+      adult?: boolean;
+      posterColor?: string;
+      audio?: Array<{language: string; status?: string; episodes_count?: number; airing_day?: string}>;
+      imageVariants?: Record<string, Record<string, string>>;
+    };
     ids?: {
       malId?: number;
       anilistId?: number;
@@ -172,6 +192,14 @@ export interface Info {
 }
 // getEpisodeLinks
 export interface EpisodeLink {
+  animeunity?: {
+    groupId: number;
+    language: string;
+    languages: string[];
+    filler?: boolean;
+    hasTimestamps?: boolean;
+    notices?: unknown[];
+  };
   duration?: number;
   metadataSources?: Record<string, {title?: string; synopsis?: string; thumbnail?: string;
     titleLanguage?: string; synopsisLanguage?: string}>;

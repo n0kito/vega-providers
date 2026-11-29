@@ -1,5 +1,7 @@
 import { EpisodeInventory, EpisodeLink, ProviderContext } from "../types";
-import { DEFAULT_HEADERS, DEFAULT_BASE_HOST, TIMEOUTS } from "./config";
+import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
+import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
+import { getCxEpisodeRange } from "./cxEpisodes";
 import {
   buildEpisodeFetchRanges,
   parseEpisodeRangeRequest,
@@ -22,10 +24,6 @@ export function selectUnambiguousMappedEpisode<T extends { episodeNumber: number
     episodeNumbers.includes(episode.episodeNumber)
   );
   return matches.length === 1 ? matches[0] : undefined;
-}
-
-function normalizeBaseUrl(value: string): string {
-  return value.replace(/\/+$/, "");
 }
 
 function normalizeEpisodeNumber(value: unknown): string | undefined {
@@ -57,9 +55,23 @@ export const getEpisodeInventory = async ({
   if (!request) {
     throw new Error("Invalid AnimeUnity episode range");
   }
-  const baseHost = normalizeBaseUrl(
-    (await providerContext.getBaseUrl("animeunity")) || DEFAULT_BASE_HOST
-  );
+  const baseHost = await resolveAnimeUnityOrigin(providerContext);
+  if (isCxSource(baseHost)) {
+    const {rows} = await getCxEpisodeRange(baseHost, request, providerContext);
+    return {
+      complete: true,
+      episodes: rows.map(row => ({
+        link: String(row.id),
+        title: `Episode ${row.number}`,
+        titleKey: "Episode {{number}}",
+        titleParams: {number: row.number},
+        episodeNumber: row.sourceStart,
+        sourceEpisodeNumber: row.sourceStart,
+        sourceEpisodeEndNumber: row.sourceEnd > row.sourceStart ? row.sourceEnd : undefined,
+        animeunity: row.metadata,
+      })),
+    };
+  }
   const headers = { ...DEFAULT_HEADERS, Referer: `${baseHost}/` };
   const infoResponse = await providerContext.axios.get(
     `${baseHost}/info_api/${request.animeId}/`,
@@ -131,9 +143,7 @@ export const getEpisodes = async function ({
 }): Promise<EpisodeLink[]> {
   try {
     const { axios } = providerContext;
-    const resolved =
-      (await providerContext.getBaseUrl("animeunity")) || DEFAULT_BASE_HOST;
-    const baseHost = normalizeBaseUrl(resolved);
+    const baseHost = await resolveAnimeUnityOrigin(providerContext);
     const request = parseEpisodeRangeRequest(url);
     if (!request) return [];
     const animeId = request.animeId;
@@ -141,17 +151,18 @@ export const getEpisodes = async function ({
       request.mappingDescriptor
     );
 
-    const infoRes = await axios.get(`${baseHost}/info_api/${animeId}/`, {
+    const cx = isCxSource(baseHost) ? await getCxEpisodeRange(baseHost, request, providerContext) : undefined;
+    const info = cx?.info || (await axios.get(`${baseHost}/info_api/${animeId}/`, {
       headers: {
         ...DEFAULT_HEADERS,
         Referer: `${baseHost}/`,
       },
       timeout: TIMEOUTS.LONG,
-    });
-    const totalCount = infoRes.data?.episodes_count || 0;
+    })).data;
+    const totalCount = info?.episodes_count || 0;
     if (!totalCount) return [];
-    const anilistId = Number(infoRes.data?.anilist_id) || undefined;
-    const malId = Number(infoRes.data?.mal_id) || undefined;
+    const anilistId = Number(info?.anilist_id) || undefined;
+    const malId = Number(info?.mal_id) || undefined;
     const mappingResolution = await resolveAnimeMappings({
       providerContext,
       anilistId,
@@ -163,32 +174,35 @@ export const getEpisodes = async function ({
     const episodes: EpisodeLink[] = [];
     const seenEpisodeIds = new Set<string>();
     let recordAlignedEpisodeIndex = 0;
-    const ranges = buildEpisodeFetchRanges(request, totalCount);
+    const ranges = cx ? [{start: request.start, end: request.end ?? totalCount}] : buildEpisodeFetchRanges(request, totalCount);
     for (const { start, end } of ranges) {
       const rangeUrl = `${baseHost}/info_api/${animeId}/1?start_range=${start}&end_range=${end}`;
       try {
-        const res = await axios.get(rangeUrl, {
+        const sourceRows = cx?.rows || (await axios.get(rangeUrl, {
           headers: {
             ...DEFAULT_HEADERS,
             Referer: `${baseHost}/`,
           },
           timeout: TIMEOUTS.LONG,
-        });
-        const list = [...(res.data?.episodes || [])].sort((left: any, right: any) => {
+        })).data?.episodes || [];
+        const list = [...sourceRows].sort((left: any, right: any) => {
+          if (cx) return left.sourceStart - right.sourceStart || left.sourceEnd - right.sourceEnd;
           const leftSpan = parseAnimeUnityEpisodeSpan(left?.number);
           const rightSpan = parseAnimeUnityEpisodeSpan(right?.number);
           return (leftSpan?.start || 0) - (rightSpan?.start || 0);
         });
         list.forEach((episode: any) => {
           const number = normalizeEpisodeNumber(episode?.number);
-          const sourceSpan = parseAnimeUnityEpisodeSpan(number);
+          const sourceSpan = cx
+            ? {start: episode.sourceStart, end: episode.sourceEnd}
+            : parseAnimeUnityEpisodeSpan(number);
           const id = episode?.id;
           if (!id) return;
           const link = String(id);
           if (seenEpisodeIds.has(link)) return;
           seenEpisodeIds.add(link);
           const hasNumber = !!number;
-          const parsedEpisodeNumber = parseEpisodeNumber(number);
+          const parsedEpisodeNumber = sourceSpan?.start ?? parseEpisodeNumber(number);
           const isRequestedRecord =
             !!request.recordAligned &&
             !!sourceSpan &&
@@ -289,6 +303,7 @@ export const getEpisodes = async function ({
                 ? mappedEpisode.mappings
                 : undefined,
             link,
+            ...(cx ? {animeunity: episode.metadata, duration: episode.runtime || undefined} : {}),
           });
         });
       } catch (_) {
@@ -307,6 +322,7 @@ export const getEpisodes = async function ({
             episodeNumber: episode.episodeNumber,
             sourceEpisodeNumber: episode.sourceEpisodeNumber,
             sourceEpisodeEndNumber: episode.sourceEpisodeEndNumber,
+            ...(episode.animeunity ? {animeunity: episode.animeunity} : {}),
           }
         : episode;
     });

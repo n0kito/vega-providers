@@ -5,6 +5,25 @@ import { AnimeMappingResolution, AniBridgeTarget } from "./mappings";
 import { TmdbSeasonMetadata } from "./tmdb";
 import { AnimeUnityEpisodeRecord } from "./episodeRecords";
 
+type SeasonLayout = Pick<TmdbSeasonMetadata, "seasonNumber" | "episodeCount" | "name">;
+
+// Verified layouts for cases where AniBridge lists competing or shifted ranges.
+// Use only for these source titles when TMDB cannot supply a current layout.
+const offlineSeasonLayouts: Record<string, SeasonLayout[]> = {
+  "1306:60572": [
+    { seasonNumber: 6, episodeCount: 40 },
+    { seasonNumber: 7, episodeCount: 52 },
+    { seasonNumber: 8, episodeCount: 53 },
+    { seasonNumber: 9, episodeCount: 46 },
+  ],
+  "4197:95479": [{ seasonNumber: 1, episodeCount: 59 }],
+  "7209:95479": [{ seasonNumber: 1, episodeCount: 59 }],
+};
+
+export function getOfflineSeasonLayout(animeId: number, tmdbId: number) {
+  return offlineSeasonLayouts[`${animeId}:${tmdbId}`];
+}
+
 type SourceRange = {
   start: number;
   end: number;
@@ -57,7 +76,7 @@ const selectPrimaryTmdbShowId = (targets: AniBridgeTarget[]): string | undefined
 
 const localizedSeasonTitle = (
   seasonNumber: number,
-  tmdbSeasons?: TmdbSeasonMetadata[]
+  tmdbSeasons?: SeasonLayout[]
 ): string | undefined => {
   const value = tmdbSeasons?.find(
     (season) => season.seasonNumber === seasonNumber
@@ -189,7 +208,7 @@ const buildMappedSeasonRanges = ({
   targets: AniBridgeTarget[];
   primaryShowId: string;
   totalCount: number;
-  tmdbSeasons?: TmdbSeasonMetadata[];
+  tmdbSeasons?: SeasonLayout[];
   tmdbRanges: SeasonRange[];
 }): { ranges: SeasonRange[]; hadConflicts: boolean } => {
   const candidates: SeasonRange[] = [];
@@ -263,7 +282,7 @@ const buildMappedSeasonRanges = ({
 };
 
 const buildTmdbAbsoluteSeasonRanges = (
-  tmdbSeasons: TmdbSeasonMetadata[] | undefined,
+  tmdbSeasons: SeasonLayout[] | undefined,
   totalCount: number,
   primaryShowId: string
 ): SeasonRange[] => {
@@ -296,7 +315,7 @@ const buildTmdbAbsoluteSeasonRanges = (
 };
 
 const buildTmdbRecordSeasonRanges = (
-  tmdbSeasons: TmdbSeasonMetadata[] | undefined,
+  tmdbSeasons: SeasonLayout[] | undefined,
   sourceRecords: AnimeUnityEpisodeRecord[] | undefined,
   primaryShowId: string,
   mappedSeasonNumbers: Set<number>
@@ -392,7 +411,7 @@ export function buildTmdbSeasonEpisodeLinks({
   animeId: number;
   totalCount?: number;
   mappingResolution: AnimeMappingResolution;
-  tmdbSeasons?: TmdbSeasonMetadata[];
+  tmdbSeasons?: SeasonLayout[];
   sourceRecords?: AnimeUnityEpisodeRecord[];
 }): Link[] {
   if (!Number.isFinite(animeId) || animeId <= 0 || !totalCount || totalCount <= 0) {

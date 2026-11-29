@@ -1,0 +1,196 @@
+import { ProviderContext } from "../types";
+import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
+import { readInertia } from "./sourceOrigin";
+
+export type CxVideo = {
+  id: number;
+  language: string;
+  is_hidden?: boolean;
+  runtime?: number;
+  has_timestamps?: boolean;
+};
+
+export type CxEpisode = {
+  id: number;
+  number: string;
+  seq_number_start: number;
+  seq_number_end: number;
+  videos: CxVideo[];
+  is_filler?: boolean;
+  notices?: unknown[];
+};
+
+type CxInventory = {
+  episodes: CxEpisode[];
+  start: number;
+  offset: number;
+  total: number;
+  tab_size: number;
+};
+
+export const isPositiveId = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+export async function getCxJson(
+  origin: string,
+  path: string,
+  context: ProviderContext,
+  signal?: AbortSignal,
+) {
+  const response = await context.axios.get(origin + path, {
+    headers: {...DEFAULT_HEADERS, Referer: origin + "/"},
+    timeout: TIMEOUTS.LONG,
+    signal,
+  });
+  return response.data;
+}
+
+function titlePath(animeId: number, slug: string, videoId?: number) {
+  if (!isPositiveId(animeId) || (videoId !== undefined && !isPositiveId(videoId))) {
+    throw new Error("Invalid AnimeUnity title or video");
+  }
+  return "/anime/" + animeId + "-" + encodeURIComponent(slug || "title") +
+    (videoId === undefined ? "" : "/" + videoId);
+}
+
+export async function getCxTitle(
+  origin: string,
+  animeId: number,
+  context: ProviderContext,
+  slug = "",
+  videoId?: number,
+  signal?: AbortSignal,
+) {
+  const path = titlePath(animeId, slug, videoId);
+  const response = await context.axios.get(origin + path, {
+    headers: {...DEFAULT_HEADERS, Accept: "text/html", Referer: origin + "/"},
+    timeout: TIMEOUTS.LONG,
+    signal,
+  });
+  const page = readInertia(response.data, context);
+  const anime = page?.props?.anime;
+  const actual = new URL(response.request?.res?.responseUrl ||
+    response.request?.responseURL || origin + titlePath(anime?.id, anime?.slug, videoId));
+  if (page?.component !== "Anime" || !isPositiveId(anime?.id) || !anime.slug ||
+      !/^https:$/.test(actual.protocol) || actual.origin !== origin ||
+      actual.pathname.replace(/\/$/, "") !== titlePath(anime.id, anime.slug, videoId) ||
+      (videoId !== undefined && page.props.video?.id !== videoId)) {
+    throw new Error("Invalid AnimeUnity title response");
+  }
+  return page.props;
+}
+
+export function cxSlugFromLink(link: string): string {
+  const raw = String(link).match(/\/anime\/\d+-([^/?#]+)/)?.[1] || "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function cxLanguageFromLink(link: string): string | undefined {
+  const language = String(link).match(/[?&]audio=([a-z]{3})(?:[&#]|$)/i)?.[1];
+  return language?.toLowerCase();
+}
+
+export function readCxInventory(raw: any): CxInventory {
+  if (!Array.isArray(raw?.episodes) ||
+      [raw.start, raw.offset, raw.total].some(n => !Number.isSafeInteger(n) || n < 0) ||
+      !isPositiveId(raw.tab_size) || raw.tab_size > 1000 || raw.total > 100000) {
+    throw new Error("Invalid AnimeUnity episode inventory");
+  }
+  for (const episode of raw.episodes) {
+    if (!isPositiveId(episode?.id) || typeof episode.number !== "string" || !episode.number.trim() ||
+        !Number.isFinite(episode.seq_number_start) || !Number.isFinite(episode.seq_number_end) ||
+        episode.seq_number_start < 0 || episode.seq_number_end < episode.seq_number_start ||
+        !Array.isArray(episode.videos) ||
+        episode.videos.some((video: CxVideo) => !isPositiveId(video?.id) || !/^[a-z]{3}$/.test(video.language))) {
+      throw new Error("Invalid AnimeUnity episode record");
+    }
+  }
+  return raw;
+}
+
+/** Keep playback language distinct from the stable episode group. */
+export function selectCxVideo(episode: CxEpisode, language?: string): CxVideo | undefined {
+  const available = episode.videos.filter(video => !video.is_hidden);
+  return language
+    ? available.find(video => video.language === language)
+    : available.find(video => video.language === "jpn") ||
+      available.find(video => video.language !== "ita") || available[0];
+}
+
+export async function getCxEpisodes(
+  origin: string,
+  animeId: number,
+  initial: CxInventory,
+  context: ProviderContext,
+  start: number,
+  end: number,
+) {
+  if (!initial.total) return [];
+  const begin = Math.max(initial.offset, start);
+  const last = Math.min(initial.offset + initial.total - 1, end);
+  if (last < begin) return [];
+  const records = new Map<number, CxEpisode>();
+  const advance = Math.max(1, initial.tab_size - 12);
+  for (let cursor = begin; cursor <= last; cursor += advance) {
+    const page = cursor === initial.start ? initial : readCxInventory(
+      await getCxJson(origin, "/api/anime/" + animeId + "/episodes?start=" + cursor, context),
+    );
+    if (page.start !== cursor || page.total !== initial.total ||
+        page.offset !== initial.offset || page.tab_size !== initial.tab_size) {
+      throw new Error("AnimeUnity changed the inventory during pagination");
+    }
+    for (const episode of page.episodes) {
+      if (episode.seq_number_end >= begin && episode.seq_number_start <= last) {
+        const previous = records.get(episode.id);
+        if (previous && JSON.stringify(previous) !== JSON.stringify(episode)) {
+          throw new Error("AnimeUnity changed an episode during pagination");
+        }
+        records.set(episode.id, episode);
+      }
+    }
+    if (cursor + page.tab_size - 1 >= last) break;
+  }
+  return [...records.values()].sort((a, b) =>
+    a.seq_number_start - b.seq_number_start || a.seq_number_end - b.seq_number_end || a.id - b.id);
+}
+
+function asRelated(anime: any) {
+  return {...anime, imageurl: anime.images?.poster || anime.images?.cover,
+    imageurl_cover: anime.images?.banner,
+    dub: anime.variants?.some((variant: any) => variant.language === "ita")};
+}
+
+export function normalizeCxTitle(props: any, language?: string, related = true) {
+  const {anime} = props;
+  const inventory = readCxInventory(props.loadedEpisodes);
+  const tracks: Array<{language: string; status: string; episodes_count?: number; airing_day?: string}> =
+    Array.isArray(anime.variants) ? anime.variants : [];
+  const track = tracks.find((entry: any) => entry.language === language);
+  const first = inventory.episodes[0];
+  const active = track?.status || anime.default_status;
+  return {
+    ...asRelated(anime),
+    status: active === "completed" ? "Terminato" : active === "dropped" ? "Droppato" :
+      active === "ongoing" ? "In Corso" : active,
+    date: anime.year,
+    episodes_count: inventory.total ? inventory.offset + inventory.total - 1 : 0,
+    studio: Array.isArray(anime.studios) ? anime.studios.map((studio: any) => studio.name).filter(Boolean).join(", ") : "",
+    visite: anime.views,
+    related: related
+      ? Array.from(new Map<number, any>(
+          [...(props.relatedAnimes || []), ...(props.recommendedAnimes || [])]
+            .filter(entry => isPositiveId(entry?.id) && entry.id !== anime.id)
+            .map(entry => [entry.id, asRelated(entry)]),
+        ).values())
+      : [],
+    dub: language ? language === "ita" : tracks.length > 0 && tracks.every(track => track.language === "ita"),
+    preferredAudio: language,
+    sourceEpisodeCount: inventory.total,
+    runtime: anime.episode_runtime > 0
+      ? anime.episode_runtime * 60 : first?.videos.find(video => video.runtime)?.runtime,
+  };
+}
