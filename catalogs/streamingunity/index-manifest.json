@@ -1,12 +1,12 @@
 {
   "format": "vega-cinema-streamingunity-json-v1",
   "schemaVersion": 1,
-  "revision": "e265af2e4e40cc1bcf18a4842ed4945e2d7199b670d8e1eaa901b5e232fc149e",
+  "revision": "421fe5abae0eb0d6e18d88193c58945f2058125fd76f18ca196ec6f480b9ed57",
   "snapshot": {
-    "url": "https://github.com/n0kito/vega-providers/releases/download/streamingunity-catalog-e265af2e4e40/streamingunity-catalog.json.zst",
+    "url": "https://github.com/n0kito/vega-providers/releases/download/streamingunity-catalog-421fe5abae0e/streamingunity-catalog.json.zst",
     "compression": "zstd",
-    "bytes": 5765857,
-    "sha256": "f5e9bc720baf18df781cf16ce749e5c34da2b5152bbcc91abcdfdeae9a09c291",
-    "uncompressedBytes": 23294443
+    "bytes": 5765912,
+    "sha256": "9ea70fc591ad69e368b080cc3cf0ccdd1b4bf6b47ea076cff44b41f352a5a4d8",
+    "uncompressedBytes": 23294621
   }
 }
