@@ -277,7 +277,7 @@ test("migrates a verified v1 copy locally and exposes separate image quality set
   const names = ["streamingunity", "streamcenter"];
   for (const name of names) {
     const schema = await moduleFor(name,"settings").getSettingsSchema({providerContext:ctx});
-    assert.deepEqual(schema.map(field=>field.defaultValue),["w500","w1280","w300","w300"]);
+    assert.deepEqual(schema.map(field=>field.defaultValue),["w500","w1280","original","original"]);
   }
   h.store.set("streamingunityArtworkQuality:poster","w780");
   h.store.set("streamingunityArtworkQuality:background","w780");

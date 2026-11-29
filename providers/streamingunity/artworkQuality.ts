@@ -10,7 +10,7 @@ const choices = {
 export type ArtworkRole = keyof typeof choices;
 export type ArtworkQuality = Record<ArtworkRole, string>;
 
-const defaults: ArtworkQuality = {poster: "w500", background: "w1280", logo: "w300", thumbnail: "w300"};
+const defaults: ArtworkQuality = {poster: "w500", background: "w1280", logo: "original", thumbnail: "original"};
 const labels: Record<ArtworkRole, string> = {
   poster: "Qualità poster TMDB",
   background: "Qualità sfondi TMDB",
