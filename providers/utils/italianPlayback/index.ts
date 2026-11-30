@@ -47,9 +47,15 @@ export async function withItalianPlayback(
   title: ItalianPlaybackTitle | undefined,
   context: ProviderContext,
   signal: AbortSignal,
-  subtitlesOnly = false,
+  {
+    subtitlesOnly = false,
+    resolveAdditionalSources,
+  }: {
+    subtitlesOnly?: boolean;
+    resolveAdditionalSources?: (tmdb: string, episode: ItalianPlaybackTitle["episode"]) => Promise<Stream[]>;
+  } = {},
 ): Promise<Stream[]> {
-  if (!title || signal?.aborted || (subtitlesOnly && !streams.length)) return streams;
+  if (!title || signal?.aborted || (subtitlesOnly && !resolveAdditionalSources && !streams.length)) return streams;
   const tmdb = String(title.tmdbId || "").trim();
   const imdb = String(title.imdbId || "").trim().toLowerCase();
   const episode = title.episode;
@@ -60,12 +66,14 @@ export async function withItalianPlayback(
 
   const path = episode ? `tv/${tmdb}/${episode.season}/${episode.episode}` : `movie/${tmdb}`;
   const canLoadSubtitles = /^[1-9]\d*$/.test(tmdb);
-  const [source, subtitle] = await Promise.all([
+  const [source, subtitle, directSources] = await Promise.all([
     subtitlesOnly ? undefined : resolveVidSrcPk(id, episode, context, signal),
     canLoadSubtitles ? verifiedSubtitle(context, signal, `${VIDRIFT}/api/subtitles/${path}/it`) : undefined,
+    canLoadSubtitles ? resolveAdditionalSources?.(tmdb, episode) : undefined,
   ]);
   if (signal?.aborted) return streams;
-  const output = source ? deduplicateStreams([...streams, source]) : streams;
+  const output = source || directSources?.length
+    ? deduplicateStreams([...streams, ...(directSources || []), ...(source ? [source] : [])]) : streams;
   if (!subtitle) return output;
   return output.map(stream => {
     if (!/^(?:m3u8|mp4)$/i.test(stream.type) ||

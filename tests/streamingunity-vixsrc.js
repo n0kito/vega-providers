@@ -7,6 +7,8 @@ const {
   parseStreamingUnityPlaybackLink,
 } = require("../dist/streamingunity/playback.js");
 const { getStream } = require("../dist/streamingunity/stream.js");
+const { getStream: getStreamCenterStream } = require("../dist/streamcenter/stream.js");
+const { encodeRoute } = require("../dist/streamcenter/routing.js");
 
 const BASE_URL = "https://streamingunity.test";
 const VIXCLOUD_URL = "https://vixcloud.co/embed/123";
@@ -220,12 +222,44 @@ const testSpecialPlaybackPriorityAndFallback = async () => {
   assert(fallbackCalls.includes(VIXSRC_SPECIAL_API_URL));
 };
 
+const testDirectSourcesFromMovieRoutes = async () => {
+  const streamUrl = "https://cdn.test/movie.mp4";
+  const calls = [];
+  const context = createContext(
+    "window.masterPlaylist = {url: 'https://cdn.vixcloud.test/playlist/123'};", calls
+  );
+  const get = context.axios.get.bind(context.axios);
+  context.axios.get = async (url, ...args) => {
+    if (url === "https://stream.hls.lol/mbox?tmdbId=27205&type=movie") {
+      return {data: {tracks: [{kind: "mp4", mode: "original", quality: "1080p", url: streamUrl}]}};
+    }
+    return get(url, ...args);
+  };
+  context.axios.head = async url => {
+    assert.strictEqual(url, streamUrl);
+    return {headers: {"content-type": "video/mp4"}};
+  };
+  const link = buildStreamingUnityPlaybackLink(`${BASE_URL}/it/titles/42-film`, {
+    mediaType: "movie", tmdbId: "27205",
+  });
+  const args = {type: "movie", providerContext: context, signal: new AbortController().signal};
+  const results = await Promise.all([
+    getStream({...args, link}),
+    getStreamCenterStream({...args, link: encodeRoute("stream", "streamingunity", {url: link})}),
+  ]);
+  for (const streams of results) {
+    assert(streams[0]?.server.startsWith("StreamingUnity VixCloud"));
+    assert(streams.some(stream => stream.server === "Vidora MP4" && stream.link === streamUrl));
+  }
+};
+
 const run = async () => {
   testPlaybackCodec();
   await testVixCloudPriority();
   await testVixCloudPriority({url: "https://vixcloud.cc/embed/123", inline: true});
   await testVixsrcFallback();
   await testSpecialPlaybackPriorityAndFallback();
+  await testDirectSourcesFromMovieRoutes();
   console.log("streamingunity VixSrc: OK");
 };
 

@@ -9,7 +9,8 @@ import {
 } from "./animeFallback";
 import { decodeRoute } from "./routing";
 import { normalizeEpisodeNumber } from "./animeFallback/utils";
-import { ItalianPlaybackTitle, withItalianPlayback } from "../utils/italianPlayback";
+import { ItalianPlaybackTitle } from "../utils/italianPlayback";
+import { withHttpPlayback } from "../utils/italianPlayback/highQuality";
 
 type StreamRouteData = {
   url: string;
@@ -102,7 +103,7 @@ export const getStream = function ({
         resolveAnimeFallbackStream(playback, providerContext, signal)
       ),
     ]).then(deduplicateStreams).then(streams =>
-      withItalianPlayback(streams, route.data.subtitleTitle, providerContext, signal, true)
+      withHttpPlayback(streams, route.data.subtitleTitle, providerContext, signal, true)
     );
   });
 };

@@ -11,7 +11,8 @@ import { deduplicateStreams } from "../streamDedup";
 import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
 import { getCxTitle, isPositiveId } from "./cxSource";
 import { resolveCxVideoTitle } from "./cxCompatibility";
-import { ItalianPlaybackTitle, mappedItalianEpisode, withItalianPlayback } from "../utils/italianPlayback";
+import { ItalianPlaybackTitle, mappedItalianEpisode } from "../utils/italianPlayback";
+import { withHttpPlayback } from "../utils/italianPlayback/highQuality";
 import { resolveAniBridgeEpisodeMappings } from "./mappings/ranges";
 import { resolveAnimeMappings } from "./mappings/resolver";
 import { resolveAnimeGG } from "../utils/animegg";
@@ -193,10 +194,10 @@ export const getStream = async function (args: {
     },
   });
   if (args.signal?.aborted) return primary;
-  const subtitleTitle = anime && args.includeItalianSubtitles !== false && (primary.length || animeGG)
+  const subtitleTitle = anime && args.includeItalianSubtitles !== false
     ? resolveAnimeSubtitleTitle(anime, args.providerContext).catch(() => undefined)
     : undefined;
   const [extra, title] = await Promise.all([animeGG, subtitleTitle]);
   const streams = extra && !args.signal?.aborted ? deduplicateStreams([...primary, extra]) : primary;
-  return withItalianPlayback(streams, title, args.providerContext, args.signal, true);
+  return withHttpPlayback(streams, title, args.providerContext, args.signal, true);
 };

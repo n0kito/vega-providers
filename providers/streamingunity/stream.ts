@@ -13,7 +13,8 @@ import { extractVixCloudStreams } from "../animeunity/parsers/stream";
 import { findVixCloudPlayerUrl } from "./vixcloud";
 import { resolveVixsrcStream } from "../vixsrcExtractor";
 import { deduplicateStreams } from "../streamDedup";
-import { ItalianPlaybackTitle, withItalianPlayback } from "../utils/italianPlayback";
+import { ItalianPlaybackTitle } from "../utils/italianPlayback";
+import { withHttpPlayback } from "../utils/italianPlayback/highQuality";
 import {
   buildStreamingUnityVixsrcUrl,
   parseStreamingUnityPlaybackLink,
@@ -227,8 +228,9 @@ export const getStream = async function ({
       : (catalog || !streams.length) && seasonNumber != null && episodeNumber != null
         ? {imdbId, tmdbId, episode: {season: seasonNumber, episode: episodeNumber}}
         : undefined;
-    if (streams.length) return withItalianPlayback(streams, identity, providerContext, signal);
-    if (!vixsrcUrl) return [];
+    if (streams.length || !vixsrcUrl) {
+      return withHttpPlayback(streams, identity, providerContext, signal);
+    }
 
     const vixsrcStream = await resolveVixsrcStream({
       url: vixsrcUrl,
@@ -238,7 +240,7 @@ export const getStream = async function ({
       requestReferer: baseUrl,
       timeoutMs: REQUEST_TIMEOUT,
     }).catch(() => null);
-    return withItalianPlayback(vixsrcStream ? [vixsrcStream] : [], identity, providerContext, signal);
+    return withHttpPlayback(vixsrcStream ? [vixsrcStream] : [], identity, providerContext, signal);
   } catch (err) {
     console.error("streamingunity stream error", err);
     return [];
