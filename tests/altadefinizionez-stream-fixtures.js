@@ -60,6 +60,77 @@ async function checkCurrentSiteFallback() {
   }
 }
 
+async function checkVidxgo() {
+  const base = "https://altadefinizionex.stream";
+  const vidxgo = "https://v.vidxgo.co";
+  const page = base + "/titles/42-example.html";
+  const manifest = "https://cdn.vidxgo.test/playlist?signature=a%2Bb%2Fc";
+  const vixsrc = "https://cdn.vix.test/playlist/42.m3u8";
+  const userAgent = "fixture browser";
+  const cases = [
+    {kind: "movie", path: "/12345678", suffix: "", result: "ok"},
+    {kind: "series", path: "/12345678/1/1?se=0", suffix: "/2/3", result: "ok"},
+    {kind: "series", path: "/12345678/1/1?se=0", suffix: "/0/4", result: "blocked"},
+    {kind: "movie", path: "/12345678", suffix: "", result: "expired"},
+    {kind: "movie", path: "/12345678", suffix: "", result: "non-manifest"},
+    {kind: "movie", path: "/12345678?content=trailer", suffix: "", result: "trailer"},
+  ];
+  for (const {kind, path, suffix, result} of cases) {
+    const calls = [];
+    const flight = `1:${JSON.stringify(["$", "$L7", null, {item: {id: 42, kind, imdbId: "tt12345678"}}])}\n`;
+    const html = `<div class="ratio">
+      <iframe src="${vidxgo}/12345678?content=trailer"></iframe>
+      <iframe src="https://v.vidxgo.co.invalid${path}"></iframe>
+      <iframe src="${vidxgo}${path}"></iframe>
+      </div><script>self.__next_f.push(${JSON.stringify([1, flight])})</script>`;
+    const signal = new AbortController().signal;
+    const tokenUrl = vidxgo + "/t/12345678" + suffix;
+    const fallback = kind === "movie" ? "movie/tt12345678" : "tv/tt12345678" + suffix;
+    const streams = await getStream({
+      link: kind === "movie" ? page : page + "::" + suffix.slice(1).replace("/", "-"),
+      type: kind,
+      signal,
+      providerContext: {
+        async getBaseUrl() { return base; },
+        cheerio,
+        commonHeaders: {"User-Agent": userAgent},
+        axios: {
+          async get(url, options) {
+            calls.push(url);
+            if (url === page) return {data: html};
+            if (url === tokenUrl) {
+              assert.equal(options.signal, signal);
+              assert.equal(options.headers.Accept, "application/json");
+              if (result === "blocked") throw Object.assign(new Error("Forbidden"), {response: {status: 403}});
+              return {data: {url: manifest, expire: Date.now() + (result === "expired" ? -1000 : 60000)}};
+            }
+            if (url === manifest) {
+              assert.equal(options.signal, signal);
+              assert.equal(options.headers.Referer, vidxgo + "/");
+              assert.equal(options.headers.Origin, vidxgo);
+              assert.equal(options.headers["User-Agent"], userAgent);
+              return {data: result === "non-manifest" ? "<html>Error</html>" :
+                "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvariant.m3u8\n"};
+            }
+            if (url === "https://vixsrc.to/" + fallback) {
+              return {data: `window.masterPlaylist = {url: '${vixsrc}'}`};
+            }
+            return {data: ""};
+          },
+        },
+      },
+    });
+    assert.deepEqual(calls.filter(url => url.startsWith(vidxgo + "/")), result === "trailer" ? [] : [tokenUrl]);
+    assert.equal(calls.includes(manifest), ["ok", "non-manifest"].includes(result));
+    assert.deepEqual(streams.map(item => item.server), result === "ok" ? ["VidXGo", "VixSrc 1"] : ["VixSrc 1"]);
+    if (result === "ok") {
+      assert.equal(streams[0].link, manifest);
+      assert.equal(streams[0].type, "m3u8");
+      assert.equal(streams[0].headers.Origin, vidxgo);
+    }
+  }
+}
+
 async function run() {
   // vixsrc
   const vixHtml = `
@@ -157,6 +228,7 @@ async function run() {
   });
   assert.ok(streamhgUrl.includes("from-script.m3u8"));
   await checkCurrentSiteFallback();
+  await checkVidxgo();
 
   console.log("altadefinizionez fixtures: OK");
 }

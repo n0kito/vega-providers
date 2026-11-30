@@ -1,4 +1,5 @@
 import { ProviderContext, Stream } from "../types";
+import { parseVidxgoEmbed, resolveVidxgoStream } from "../vidxgoExtractor";
 import { integer, readTitlePage, stringValue } from "./pageData";
 import { resolveDroploadStream } from "./hosts/dropload";
 import { resolveMixdropStream } from "./hosts/mixdrop";
@@ -70,15 +71,17 @@ async function loadPlaybackPage(
   });
   const html = String(response.data ?? "");
   const $ = cheerio.load(html);
-  const title = readTitlePage($, responsePageUrl(response, pageUrl));
+  const finalUrl = responsePageUrl(response, pageUrl);
+  const title = readTitlePage($, finalUrl);
   if (title) {
     const imdb = stringValue(title.item.imdbId);
     const tmdb = integer(title.item.tmdbId);
-    return {$, title, imdbId: /^tt\d+$/i.test(imdb) ? imdb : "", tmdbIds: tmdb ? [String(tmdb)] : []};
+    return {$, title, finalUrl, imdbId: /^tt\d+$/i.test(imdb) ? imdb : "", tmdbIds: tmdb ? [String(tmdb)] : []};
   }
   return {
     $,
     title,
+    finalUrl,
     imdbId: extractImdbIdFromHtml(html, cheerio),
     tmdbIds: extractTmdbIdsFromHtml(html),
   };
@@ -99,6 +102,47 @@ const buildGlobalMovieVixsrcUrls = (
   });
   return urls;
 };
+
+const findVidxgoEmbed = (
+  $: ReturnType<ProviderContext["cheerio"]["load"]>,
+  pageUrl: string,
+  imdbId: string,
+  episode?: {season: number; episode: number},
+): string => {
+  const titleId = imdbId.replace(/^tt/i, "");
+  for (const iframe of $(".ratio iframe[src]").toArray()) {
+    const src = $(iframe).attr("src")?.trim();
+    if (!src) continue;
+    let url: URL;
+    try {
+      url = new URL(src, pageUrl);
+    } catch {
+      continue;
+    }
+    const embed = parseVidxgoEmbed(url.href);
+    if (!embed || (titleId && embed.id !== titleId) ||
+        (embed.season === undefined) !== (episode === undefined)) continue;
+    if (episode) {
+      url.pathname = `/${embed.id}/${episode.season}/${episode.episode}`;
+    }
+    return url.href;
+  }
+  return "";
+};
+
+async function withVidxgoAndFallback(
+  streams: Stream[],
+  vidxgoUrl: string,
+  vixsrcUrls: string[],
+  providerContext: ProviderContext,
+  signal: AbortSignal,
+): Promise<Stream[]> {
+  const [vidxgo, fallbacks] = await Promise.all([
+    resolveVidxgoStream({url: vidxgoUrl, providerContext, signal}),
+    appendGlobalVixsrcFallback({streams, candidateUrls: vixsrcUrls, providerContext, signal}),
+  ]);
+  return vidxgo && !fallbacks.some(item => item.link === vidxgo.link) ? [vidxgo, ...fallbacks] : fallbacks;
+}
 
 const buildGlobalSeriesVixsrcUrls = (
   imdbId: string,
@@ -332,10 +376,20 @@ const getMovieStreams = async (
   signal: AbortSignal
 ): Promise<Stream[]> => {
   const { axios, cheerio, commonHeaders } = providerContext;
-  const {title, imdbId, tmdbIds} = await loadPlaybackPage(pageUrl, providerContext, signal);
-  if (title && title.kind !== "movie") return [];
+  const {$, title, finalUrl, imdbId, tmdbIds} = await loadPlaybackPage(pageUrl, providerContext, signal);
+  const fallbackCandidateUrls = buildGlobalMovieVixsrcUrls(imdbId, tmdbIds);
+  if (title) {
+    if (title.kind !== "movie") return [];
+    return withVidxgoAndFallback(
+      [],
+      findVidxgoEmbed($, finalUrl, imdbId),
+      fallbackCandidateUrls,
+      providerContext,
+      signal,
+    );
+  }
 
-  const playerCandidates: { url: string; referer: string }[] = imdbId && !title
+  const playerCandidates: { url: string; referer: string }[] = imdbId
     ? [
         {
           url: `${GUARDAHD_BASE}/index.php?task=set-movie-u&id_imdb=${imdbId}`,
@@ -373,7 +427,6 @@ const getMovieStreams = async (
   }
 
   const extracted = await extractMostraguardaStreams(links, providerContext, signal);
-  const fallbackCandidateUrls = buildGlobalMovieVixsrcUrls(imdbId, tmdbIds);
   const withFallback = await appendGlobalVixsrcFallback({
     streams: extracted,
     candidateUrls: fallbackCandidateUrls,
@@ -389,7 +442,7 @@ const getSeriesStreams = async (
   providerContext: ProviderContext,
   signal: AbortSignal
 ): Promise<Stream[]> => {
-  const {$, title, imdbId, tmdbIds} = await loadPlaybackPage(pageUrl, providerContext, signal);
+  const {$, title, finalUrl, imdbId, tmdbIds} = await loadPlaybackPage(pageUrl, providerContext, signal);
   if (title && title.kind !== "series") return [];
   const parts = episodeKey.split("-");
   const season = parts[0] || "";
@@ -431,6 +484,15 @@ const getSeriesStreams = async (
     parsedEpisode.episode
   );
 
+  if (title) {
+    return withVidxgoAndFallback(
+      extracted,
+      findVidxgoEmbed($, finalUrl, imdbId, parsedEpisode),
+      fallbackCandidateUrls,
+      providerContext,
+      signal,
+    );
+  }
   const withFallback = await appendGlobalVixsrcFallback({
     streams: extracted,
     candidateUrls: fallbackCandidateUrls,

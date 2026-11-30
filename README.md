@@ -218,6 +218,10 @@ title and synopsis, and Cinemeta can supply runtime or YouTube trailers after
 TMDB. Episodes use TMDB and then TVDB for title, synopsis and thumbnail.
 `getEpisodeThumbnail` resolves an alternative after an episode image fails.
 
+AltadefinizioneZ uses the shared `vidxgoExtractor` for its VidXGo film and
+episode embeds. It validates the HLS manifest before offering the stream.
+VixSrc remains available when VidXGo fails.
+
 The reusable resolver still supports complete title metadata on demand by
 calling `resolveTmdbMediaMetadata` with `includeExtended: true`. Season artwork
 and episode lists are loaded only when that season is requested, and all TMDB
