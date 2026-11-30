@@ -499,6 +499,8 @@ const getSeriesStreams = async (
   return withHttpPlayback(streams, identity, providerContext, signal);
 };
 
+export {refreshVidSrcPkPlayback} from "../utils/italianPlayback/vidsrcPk";
+
 export const getStream = async function ({
   link,
   type,

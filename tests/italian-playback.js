@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const {createCipheriv} = require("node:crypto");
 const cheerio = require("cheerio");
 const {mappedItalianEpisode, withItalianPlayback} = require("../dist/utils/italianPlayback");
+const {refreshVidSrcPkPlayback} = require("../dist/utils/italianPlayback/vidsrcPk");
 
 const input = {tmdbId: 1399, episode: {season: 0, episode: 2}};
 const page = "https://embed.vidsrc.pk/tv/1399/0/2";
@@ -10,6 +11,8 @@ const chunkPath = "/_next/static/chunks/99-aabbccdd.js";
 const action = "a".repeat(40);
 const script = `e.d(t,{TR:function(){return r},mU:function(){return s}});var r=(0,a.$)("${"b".repeat(40)}"),s=(0,a.$)("${action}")`;
 const riftSubtitle = "https://embed.vidrift.net/api/subtitles/tv/1399/0/2/it";
+const rawSubtitle = "https://embed.vidsrc.pk/italian-forced";
+const hlsSubtitle = "https://embed.vidsrc.pk/italian-subtitle";
 const goodVtt = "WEBVTT\n\n00:01.000 --> 00:02.000\nCiao!";
 const variant = "https://embed.vidsrc.pk/test-variant.m3u8";
 const segment = "https://embed.vidsrc.pk/test-segment.ts";
@@ -32,7 +35,10 @@ async function test() {
   let playlist = master("ita");
   let declaredItalian = false;
   let segmentStatus = 206;
+  let deniedMasters = 0;
   let repeatUrl = false;
+  let provider = "primary";
+  let forcedUrl;
   const context = {
     cheerio,
     axios: {
@@ -40,7 +46,13 @@ async function test() {
         calls.push(url);
         if (url === page) return {data: `<script src="${chunkPath}"></script>`};
         if (url === "https://embed.vidsrc.pk" + chunkPath) return {data: script};
-        if (url.startsWith(manifest)) return {data: playlist};
+        if (url.startsWith(manifest)) {
+          if (deniedMasters > 0) {
+            deniedMasters--;
+            throw Object.assign(Error("Expired master"), {response: {status: 403}});
+          }
+          return {data: playlist};
+        }
         if (url === variant) return {data: `#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}"\n#EXTINF:5,\n${segment}`};
         if (url === segment) {
           assert.equal(options.headers.Range, "bytes=0-31");
@@ -48,6 +60,8 @@ async function test() {
         }
         if (url === keyUrl) return {data: key};
         if (url === riftSubtitle) return {data: captions};
+        if (url === rawSubtitle) return {data: goodVtt};
+        if (url === hlsSubtitle) return {data: "#EXTM3U\n#EXTINF:5,\n/subtitle-segment"};
         throw Error("Unexpected request " + url);
       },
       post: async (url, body, config) => {
@@ -55,8 +69,9 @@ async function test() {
         assert.deepEqual(JSON.parse(body), ["1399", 0, 2, "", "auto"]);
         assert.equal(config.headers["Next-Action"], action);
         actionTimeouts.push(config.timeout);
-        const link = manifest + (repeatUrl ? "repeat" : ++resolutions);
-        const data = {link, audioTracks: declaredItalian ? [{lang: "it"}] : []};
+        const link = forcedUrl || manifest + (repeatUrl ? "repeat" : ++resolutions);
+        forcedUrl = undefined;
+        const data = {link, provider, audioTracks: declaredItalian ? [{lang: "it"}] : []};
         return {data: `0:{"flight":true}\n1:${JSON.stringify({success: true, data})}\n`};
       },
     },
@@ -64,7 +79,7 @@ async function test() {
   const result = await withItalianPlayback([original], input, context, signal);
   assert.deepEqual(result.map(item => item.server), ["Original", "VidSrc.pk"]);
   assert.equal(result[1].link, manifest + "2");
-  assert.deepEqual(actionTimeouts, [3000, 7000]);
+  assert.deepEqual(actionTimeouts, [6000, 7000]);
   assert(!calls.includes(manifest + "2"));
   assert(calls.includes(variant) && calls.includes(segment) && calls.includes(keyUrl));
   assert.equal(result[0].subtitles[1].uri, riftSubtitle);
@@ -82,12 +97,41 @@ async function test() {
   const declared = await withItalianPlayback([original], input, context, signal);
   assert.equal(declared[1].link, manifest + "6");
   assert(!calls.includes(manifest + "6"));
+  deniedMasters = 1;
+  const recovered = await withItalianPlayback([original], input, context, signal);
+  assert.equal(recovered[1].link, manifest + "9");
+  assert(calls.includes(manifest + "7") && calls.includes(manifest + "8"));
+  assert(!calls.includes(manifest + "9"));
+  deniedMasters = 2;
+  assert.deepEqual(await withItalianPlayback([original], input, context, signal), [original]);
+  assert.equal(resolutions, 11);
   repeatUrl = true;
   assert.deepEqual(await withItalianPlayback([original], input, context, signal), [original]);
   const cancelled = new AbortController();
   cancelled.abort();
   assert.deepEqual(await withItalianPlayback([original], input, context, cancelled.signal), [original]);
-  assert.equal(calls.filter(url => url === page).length, 1);
+  assert.equal(calls.filter(url => url === page).length, 2);
+
+  repeatUrl = false;
+  forcedUrl = recovered[1].link;
+  const getsBeforeRefresh = calls.length;
+  const refreshOptions = {stream: recovered[1], previousUrl: manifest + "10", providerContext: context, signal};
+  const refreshed = await refreshVidSrcPkPlayback(refreshOptions);
+  assert.equal(refreshed.link, manifest + "12");
+  assert.equal(calls.length, getsBeforeRefresh);
+  provider = "other";
+  assert.equal(await refreshVidSrcPkPlayback(refreshOptions), undefined);
+  assert.equal(await refreshVidSrcPkPlayback({...refreshOptions, signal: cancelled.signal}), undefined);
+  provider = "primary";
+  playlist = master("ita") +
+    '\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="forced-ita",NAME="Italian [Forced]",URI="/italian-forced"' +
+    '\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="it",NAME="Italian",URI="/italian-subtitle"';
+  const withRawSubtitle = await withItalianPlayback([original], input, context, signal);
+  assert.deepEqual(withRawSubtitle[1].vidsrcPk.standaloneSubtitleNames, ["Italian [Forced]"]);
+  assert.deepEqual(withRawSubtitle[1].subtitles, [{
+    title: "Italian [Forced]", language: "forced-ita", uri: rawSubtitle,
+    type: "text/vtt", inlineVtt: goodVtt,
+  }]);
   assert.deepEqual(mappedItalianEpisode([
     {provider: "tmdb_show", id: "1399", seasonNumber: 0, episodeNumbers: [2]},
   ]), {tmdbId: "1399", episode: {season: 0, episode: 2}});

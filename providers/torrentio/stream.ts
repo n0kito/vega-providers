@@ -146,6 +146,8 @@ async function resolveExtraStreams(
   return {title, streams: [vix, anime].filter((stream): stream is Stream => !!stream)};
 }
 
+export {refreshVidSrcPkPlayback} from "../utils/italianPlayback/vidsrcPk";
+
 export const getStream = async function ({
   link,
   type,

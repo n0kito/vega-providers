@@ -58,6 +58,7 @@ export type TextTracks = {
   language: string;
   type: "application/x-subrip" | "application/ttml+xml" | "text/vtt";
   uri: string;
+  inlineVtt?: string;
 }[];
 
 // getStream
@@ -68,6 +69,13 @@ export interface Stream {
   quality?: "360" | "480" | "720" | "1080" | "2160";
   subtitles?: TextTracks;
   headers?: any;
+  vidsrcPk?: {
+    id: string;
+    episode?: {season: number; episode: number};
+    upstream?: string;
+    italianInPlaylist: boolean;
+    standaloneSubtitleNames?: string[];
+  };
 }
 
 // getInfo

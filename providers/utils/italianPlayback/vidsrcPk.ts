@@ -1,9 +1,12 @@
-import { ProviderContext, Stream } from "../../types";
+import { ProviderContext, Stream, TextTracks } from "../../types";
 import { verifyHls } from "./verifyHls";
 
 const ORIGIN = "https://embed.vidsrc.pk";
 const TIMEOUT = 3000;
+const ACTION_TIMEOUT = 6000;
 const PROBE_TIMEOUT = 7000;
+const SUBTITLE_TIMEOUT = 4500;
+const MAX_SUBTITLE_SIZE = 512 * 1024;
 const ACTION_TTL = 15 * 60 * 1000;
 const EXPORTS = /\.d\(\w+,\{TR:function\(\)\{return (\w+)\},mU:function\(\)\{return (\w+)\}/;
 
@@ -51,7 +54,7 @@ function hasItalianTrack(tracks: unknown): boolean {
   );
 }
 
-function readPlayback(flight: string): {url: URL; italian: boolean; provider: unknown} | undefined {
+function readPlayback(flight: string): {url: URL; italian: boolean; provider?: string} | undefined {
   for (const line of flight.split(/\r?\n/)) {
     if (!/^[a-f0-9]+:\{/i.test(line)) continue;
     try {
@@ -63,12 +66,78 @@ function readPlayback(flight: string): {url: URL; italian: boolean; provider: un
         return {
           url,
           italian: hasItalianTrack(result.data.audioTracks) || hasItalianTrack(result.data.subtitles),
-          provider: result.data.provider,
+          provider: typeof result.data.provider === "string" ? result.data.provider : undefined,
         };
       }
     } catch {
       // Other Flight rows are framework metadata.
     }
+  }
+}
+
+function playbackPage(id: string, episode?: {season: number; episode: number}): string {
+  return ORIGIN + (episode ? `/tv/${id}/${episode.season}/${episode.episode}` : `/movies/${id}`);
+}
+
+function requestPlayback(
+  page: string,
+  actions: Actions,
+  id: string,
+  episode: {season: number; episode: number} | undefined,
+  context: ProviderContext,
+  signal: AbortSignal,
+  timeout: number,
+) {
+  return context.axios.post<string>(
+    page,
+    JSON.stringify(episode ? [id, episode.season, episode.episode, "", "auto"] : [id, "", "auto"]),
+    {
+      headers: {
+        "Next-Action": episode ? actions.tv : actions.movie,
+        "Content-Type": "text/plain;charset=UTF-8",
+        Accept: "text/x-component",
+      },
+      responseType: "text",
+      timeout,
+      signal,
+    },
+  ).then(response => readPlayback(response.data));
+}
+
+export async function refreshVidSrcPkPlayback({
+  stream,
+  previousUrl,
+  providerContext: context,
+  signal,
+}: {
+  stream: Stream;
+  previousUrl?: string;
+  providerContext: ProviderContext;
+  signal: AbortSignal;
+}): Promise<Stream | undefined> {
+  const source = stream.vidsrcPk;
+  if (!source || signal?.aborted || !/^(?:tt\d+|[1-9]\d*)$/i.test(source.id)) return;
+  const {id, episode, upstream, italianInPlaylist} = source;
+  if (episode && (!Number.isSafeInteger(episode.season) || episode.season < 0 ||
+      !Number.isSafeInteger(episode.episode) || episode.episode < 1)) return;
+  const page = playbackPage(id, episode);
+  try {
+    const actions = await loadActions(page, context, signal);
+    if (!actions || signal?.aborted) return;
+    for (let attempt = 0; attempt < 2 && !signal?.aborted; attempt++) {
+      try {
+        const fresh = await requestPlayback(page, actions, id, episode, context, signal, PROBE_TIMEOUT);
+        if (signal?.aborted) return;
+        if (fresh && fresh.url.href !== stream.link && fresh.url.href !== previousUrl &&
+            fresh.provider === upstream && (italianInPlaylist || fresh.italian)) {
+          return {...stream, link: fresh.url.href, headers: {Referer: page, Accept: "*/*"}};
+        }
+      } catch (error) {
+        if (!isTransient(error)) throw error;
+      }
+    }
+  } catch {
+    cached = undefined;
   }
 }
 
@@ -79,6 +148,52 @@ function hasItalianPlaylist(text: string): boolean {
   );
 }
 
+async function resolveStandaloneSubtitles(
+  master: string,
+  masterUrl: URL,
+  headers: Record<string, string>,
+  context: ProviderContext,
+  signal: AbortSignal,
+): Promise<TextTracks> {
+  const tracks = master.split(/\r?\n/).flatMap(line => {
+    if (!/^#EXT-X-MEDIA:TYPE=SUBTITLES,/i.test(line)) return [];
+    const title = line.match(/(?:^|,)NAME="([^"]+)"/i)?.[1];
+    const language = line.match(/(?:^|,)LANGUAGE="([^"]+)"/i)?.[1];
+    const uri = line.match(/(?:^|,)URI="([^"]+)"/i)?.[1];
+    if (!title || !language || !uri || !/^(?:forced-)?(?:it|ita)(?:-|$)/i.test(language)) return [];
+    try {
+      const url = new URL(uri, masterUrl);
+      if (url.origin === ORIGIN && !url.username && !url.password) {
+        return [{title, language, uri: url.href}];
+      }
+    } catch {}
+    return [];
+  });
+
+  const subtitles = await Promise.all(tracks.slice(0, 4).map(async track => {
+    try {
+      const {data} = await context.axios.get<string>(track.uri, {
+        headers, signal, timeout: SUBTITLE_TIMEOUT,
+        responseType: "text", maxContentLength: MAX_SUBTITLE_SIZE,
+      });
+      if (typeof data === "string" && data.length <= MAX_SUBTITLE_SIZE &&
+          /^WEBVTT\b/.test(data.trimStart())) {
+        return {...track, type: "text/vtt" as const, inlineVtt: data};
+      }
+    } catch {
+      // An unavailable caption must not prevent playback.
+    }
+  }));
+  return subtitles.filter(track => !!track);
+}
+
+function isTransient(error: unknown): boolean {
+  const failure = error as {response?: {status?: number}; code?: string} | undefined;
+  const status = failure?.response?.status ?? 0;
+  return status === 403 || status === 408 || status === 429 || status >= 500 ||
+    /^(?:ECONNABORTED|ETIMEDOUT|ERR_NETWORK)$/.test(failure?.code ?? "");
+}
+
 export async function resolveVidSrcPk(
   id: string,
   episode: {season: number; episode: number} | undefined,
@@ -87,39 +202,46 @@ export async function resolveVidSrcPk(
 ): Promise<Stream | undefined> {
   if (signal?.aborted || typeof context.axios.post !== "function" ||
       !/^(?:tt\d+|[1-9]\d*)$/i.test(id)) return;
-  const page = ORIGIN + (episode
-    ? `/tv/${id}/${episode.season}/${episode.episode}`
-    : `/movies/${id}`);
+  const page = playbackPage(id, episode);
   try {
     const actions = await loadActions(page, context, signal);
     if (!actions || signal?.aborted) return;
-    const requestPlayback = (timeout: number) => context.axios.post<string>(
-      page,
-      JSON.stringify(episode ? [id, episode.season, episode.episode, "", "auto"] : [id, "", "auto"]),
-      {
-        headers: {
-          "Next-Action": episode ? actions.tv : actions.movie,
-          "Content-Type": "text/plain;charset=UTF-8",
-          Accept: "text/x-component",
-        },
-        responseType: "text",
-        timeout,
-        signal,
-      },
-    ).then(response => readPlayback(response.data));
-    const playback = await requestPlayback(TIMEOUT);
-    if (!playback || signal?.aborted) return;
+    const request = (timeout: number) =>
+      requestPlayback(page, actions, id, episode, context, signal, timeout);
     const headers = {Referer: page, Accept: "*/*"};
-    const playlist = await verifyHls(playback.url.href, headers, context, signal, PROBE_TIMEOUT);
-    if (!playlist || signal?.aborted) return;
-    const italianInPlaylist = hasItalianPlaylist(playlist);
-    if (!italianInPlaylist && !playback.italian) return;
+    let previousProbeUrl: string | undefined;
+    for (let attempt = 0; attempt < 2 && !signal?.aborted; attempt++) {
+      try {
+        const playback = await request(ACTION_TIMEOUT);
+        if (!playback || signal?.aborted || playback.url.href === previousProbeUrl) return;
+        previousProbeUrl = playback.url.href;
+        const playlist = await verifyHls(playback.url.href, headers, context, signal, PROBE_TIMEOUT);
+        if (!playlist || signal?.aborted) return;
+        const italianInPlaylist = hasItalianPlaylist(playlist);
+        if (!italianInPlaylist && !playback.italian) return;
 
-    // Reading the master can consume its token. The player gets a separate URL.
-    const fresh = await requestPlayback(PROBE_TIMEOUT);
-    if (signal?.aborted || !fresh || fresh.url.href === playback.url.href ||
-        fresh.provider !== playback.provider || (!italianInPlaylist && !fresh.italian)) return;
-    return {server: "VidSrc.pk", link: fresh.url.href, type: "m3u8", headers};
+        // Reading the master can consume its token. The player gets a separate URL.
+        const [fresh, subtitles] = await Promise.all([
+          request(PROBE_TIMEOUT),
+          resolveStandaloneSubtitles(playlist, playback.url, headers, context, signal),
+        ]);
+        if (signal?.aborted || !fresh || fresh.url.href === playback.url.href ||
+            fresh.provider !== playback.provider || (!italianInPlaylist && !fresh.italian)) return;
+        return {
+          server: "VidSrc.pk",
+          link: fresh.url.href,
+          type: "m3u8",
+          headers,
+          ...(subtitles.length ? {subtitles} : {}),
+          vidsrcPk: {
+            id, episode, upstream: playback.provider, italianInPlaylist,
+            standaloneSubtitleNames: subtitles.map(track => track.title),
+          },
+        };
+      } catch (error) {
+        if (attempt > 0 || signal?.aborted || !isTransient(error)) throw error;
+      }
+    }
   } catch {
     // A deployment can rotate the playback actions.
     cached = undefined;
