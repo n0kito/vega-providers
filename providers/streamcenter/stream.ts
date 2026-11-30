@@ -9,6 +9,7 @@ import {
 } from "./animeFallback";
 import { decodeRoute } from "./routing";
 import { normalizeEpisodeNumber } from "./animeFallback/utils";
+import { ItalianPlaybackTitle, withItalianPlayback } from "../utils/italianPlayback";
 
 type StreamRouteData = {
   url: string;
@@ -18,6 +19,7 @@ type StreamRouteData = {
   malId?: number;
   dubbed?: boolean;
   episodeNumber?: number | string;
+  subtitleTitle?: ItalianPlaybackTitle;
 };
 
 const collectStreams = (
@@ -78,6 +80,7 @@ export const getStream = function ({
     type,
     signal,
     providerContext,
+    includeItalianSubtitles: !route.data.subtitleTitle,
   }).catch(() => [] as Stream[]);
   return fallbackPromise.then((fallbacks) => {
     const uniqueFallbacks = fallbacks.filter(
@@ -98,6 +101,8 @@ export const getStream = function ({
       ...uniqueFallbacks.map((playback) =>
         resolveAnimeFallbackStream(playback, providerContext, signal)
       ),
-    ]).then(deduplicateStreams);
+    ]).then(deduplicateStreams).then(streams =>
+      withItalianPlayback(streams, route.data.subtitleTitle, providerContext, signal, true)
+    );
   });
 };

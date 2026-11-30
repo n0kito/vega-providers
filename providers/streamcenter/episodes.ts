@@ -9,6 +9,7 @@ import {
 } from "../streamingunity/episodes";
 import { EpisodesRouteData } from "./content";
 import { decodeRoute, encodeRoute } from "./routing";
+import { ItalianPlaybackTitle, mappedItalianEpisode } from "../utils/italianPlayback";
 
 type StreamRouteData = {
   url: string;
@@ -17,6 +18,7 @@ type StreamRouteData = {
   malId?: number;
   dubbed?: boolean;
   episodeNumber?: number;
+  subtitleTitle?: ItalianPlaybackTitle;
 };
 
 const wrapAnimeEpisode = (
@@ -31,6 +33,9 @@ const wrapAnimeEpisode = (
     malId: identity.malId,
     dubbed: identity.dubbed,
     episodeNumber: episode.episodeNumber,
+    subtitleTitle: episode.sourceEpisodeEndNumber == null
+      ? mappedItalianEpisode(episode.externalMappings)
+      : undefined,
   }),
 });
 

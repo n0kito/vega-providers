@@ -1,5 +1,6 @@
 import { ProviderContext, Stream } from "../types";
 import { parseVidxgoEmbed, resolveVidxgoStream } from "../vidxgoExtractor";
+import { withItalianPlayback } from "../utils/italianPlayback";
 import { integer, readTitlePage, stringValue } from "./pageData";
 import { resolveDroploadStream } from "./hosts/dropload";
 import { resolveMixdropStream } from "./hosts/mixdrop";
@@ -378,15 +379,17 @@ const getMovieStreams = async (
   const { axios, cheerio, commonHeaders } = providerContext;
   const {$, title, finalUrl, imdbId, tmdbIds} = await loadPlaybackPage(pageUrl, providerContext, signal);
   const fallbackCandidateUrls = buildGlobalMovieVixsrcUrls(imdbId, tmdbIds);
+  const identity = {imdbId, tmdbId: tmdbIds.length === 1 ? tmdbIds[0] : undefined};
   if (title) {
     if (title.kind !== "movie") return [];
-    return withVidxgoAndFallback(
+    const streams = await withVidxgoAndFallback(
       [],
       findVidxgoEmbed($, finalUrl, imdbId),
       fallbackCandidateUrls,
       providerContext,
       signal,
     );
+    return withItalianPlayback(streams, identity, providerContext, signal);
   }
 
   const playerCandidates: { url: string; referer: string }[] = imdbId
@@ -433,7 +436,7 @@ const getMovieStreams = async (
     providerContext,
     signal,
   });
-  return withFallback;
+  return withItalianPlayback(withFallback, identity, providerContext, signal);
 };
 
 const getSeriesStreams = async (
@@ -483,15 +486,17 @@ const getSeriesStreams = async (
     parsedEpisode.season,
     parsedEpisode.episode
   );
+  const identity = {imdbId, tmdbId: tmdbIds.length === 1 ? tmdbIds[0] : undefined, episode: parsedEpisode};
 
   if (title) {
-    return withVidxgoAndFallback(
+    const streams = await withVidxgoAndFallback(
       extracted,
       findVidxgoEmbed($, finalUrl, imdbId, parsedEpisode),
       fallbackCandidateUrls,
       providerContext,
       signal,
     );
+    return withItalianPlayback(streams, identity, providerContext, signal);
   }
   const withFallback = await appendGlobalVixsrcFallback({
     streams: extracted,
@@ -499,7 +504,7 @@ const getSeriesStreams = async (
     providerContext,
     signal,
   });
-  return withFallback;
+  return withItalianPlayback(withFallback, identity, providerContext, signal);
 };
 
 export const getStream = async function ({

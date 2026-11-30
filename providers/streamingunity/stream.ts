@@ -13,6 +13,7 @@ import { extractVixCloudStreams } from "../animeunity/parsers/stream";
 import { findVixCloudPlayerUrl } from "./vixcloud";
 import { resolveVixsrcStream } from "../vixsrcExtractor";
 import { deduplicateStreams } from "../streamDedup";
+import { ItalianPlaybackTitle, withItalianPlayback } from "../utils/italianPlayback";
 import {
   buildStreamingUnityVixsrcUrl,
   parseStreamingUnityPlaybackLink,
@@ -192,32 +193,41 @@ export const getStream = async function ({
     const playback = parseStreamingUnityPlaybackLink(link);
     if (!playback.titleId) return [];
 
+    let streams: Stream[] = [];
     try {
-      const vixCloudStreams = await getVixCloudStreams({
+      streams = await getVixCloudStreams({
         playback,
         baseUrl,
         providerContext,
         signal,
       });
-      if (vixCloudStreams.length > 0) return vixCloudStreams;
     } catch (err) {
       console.warn("streamingunity VixCloud stream error", err);
     }
 
-    if (signal?.aborted) return [];
-    const catalog = await loadCatalog(providerContext, false, {ids: [playback.titleId]});
+    if (signal?.aborted) return streams;
+    const catalog = await loadCatalog(providerContext, false, {ids: [playback.titleId]}, streams.length > 0);
     const hints = workHints(catalog, playback.titleId);
     const episode = catalogEpisodeHints(catalog, playback.titleId, playback.seasonNumber, hints?.ids)
       .find(item => item.episodeId === playback.episodeId);
     // Composite episodes cannot be represented by the external single-episode fallback.
-    if (episode?.providerOnly || (playback.episodeId && hints?.providerEpisodesOnly && !episode?.tmdb)) return [];
-    const vixsrcUrl = buildStreamingUnityVixsrcUrl({
+    if (episode?.providerOnly || (playback.episodeId && hints?.providerEpisodesOnly && !episode?.tmdb)) return streams;
+    const externalPlayback = {
       ...playback,
       ...(hints?.ids && "imdb" in hints.ids ? {imdbId: String(hints.ids.imdb ?? "")} : {}),
       ...(hints?.ids && "tmdb" in hints.ids ? {tmdbId: String(hints.ids.tmdb ?? "")} : {}),
       ...(episode?.tmdb ? {imdbId: undefined, tmdbId: String(episode.tmdb.id),
         seasonNumber: episode.tmdb.season, episodeNumber: episode.tmdb.episode} : {}),
-    });
+    };
+    const vixsrcUrl = buildStreamingUnityVixsrcUrl(externalPlayback);
+    const isEpisode = !!playback.episodeId || playback.mediaType === "series";
+    const {imdbId, tmdbId, seasonNumber, episodeNumber} = externalPlayback;
+    const identity: ItalianPlaybackTitle | undefined = !isEpisode
+      ? {imdbId, tmdbId}
+      : (catalog || !streams.length) && seasonNumber != null && episodeNumber != null
+        ? {imdbId, tmdbId, episode: {season: seasonNumber, episode: episodeNumber}}
+        : undefined;
+    if (streams.length) return withItalianPlayback(streams, identity, providerContext, signal);
     if (!vixsrcUrl) return [];
 
     const vixsrcStream = await resolveVixsrcStream({
@@ -227,8 +237,8 @@ export const getStream = async function ({
       signal,
       requestReferer: baseUrl,
       timeoutMs: REQUEST_TIMEOUT,
-    });
-    return vixsrcStream ? deduplicateStreams([vixsrcStream]) : [];
+    }).catch(() => null);
+    return withItalianPlayback(vixsrcStream ? [vixsrcStream] : [], identity, providerContext, signal);
   } catch (err) {
     console.error("streamingunity stream error", err);
     return [];

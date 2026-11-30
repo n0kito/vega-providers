@@ -125,7 +125,7 @@ async function refresh(context: ProviderContext, state: State): Promise<Snapshot
 }
 
 export async function loadCatalog(context: ProviderContext, required = false,
-  selection?: CatalogSelection): Promise<CatalogIndex | undefined> {
+  selection?: CatalogSelection, cachedOnly = false): Promise<CatalogIndex | undefined> {
   if (context.metadataTasks || !context.kvStore?.get || !context.kvStore?.set) return;
   if (selection && !selection.ids.length && !required) return;
   const cache = getProviderRuntimeCache(context);
@@ -140,7 +140,7 @@ export async function loadCatalog(context: ProviderContext, required = false,
     await current.restoring;
     current.restoring = undefined;
   }
-  if (!current.pending && current.nextCheck <= Date.now()) {
+  if (!cachedOnly && !current.pending && current.nextCheck <= Date.now()) {
     current.pending = refresh(context, current).catch(error => {
       current.nextCheck = Date.now() + RETRY;
       throw error;
@@ -149,7 +149,7 @@ export async function loadCatalog(context: ProviderContext, required = false,
   }
   let view: SnapshotView | undefined;
   try {
-    view = current.view ?? await current.pending;
+    view = current.view ?? (cachedOnly ? undefined : await current.pending);
     if (!view) throw new Error("StreamingUnity catalog temporarily unavailable");
     view.readers++;
     return await readSnapshot(context.kvStore, view, selection);
