@@ -14,12 +14,14 @@ import { resolveCxVideoTitle } from "./cxCompatibility";
 import { ItalianPlaybackTitle, mappedItalianEpisode, withItalianPlayback } from "../utils/italianPlayback";
 import { resolveAniBridgeEpisodeMappings } from "./mappings/ranges";
 import { resolveAnimeMappings } from "./mappings/resolver";
+import { resolveAnimeGG } from "../utils/animegg";
 
 type AnimeSubtitleIdentity = {
   anilistId?: number;
   malId?: number;
   isMovie: boolean;
   episodeNumber?: number;
+  videoTitle?: Parameters<typeof resolveAnimeGG>[0];
 };
 
 async function resolveAnimeSubtitleTitle(
@@ -65,15 +67,22 @@ const getPrimaryStreams = async function ({
       const animeId = await resolveCxVideoTitle(providerContext, videoId, signal);
       if (!animeId) return [];
       const props = await getCxTitle(baseHost, animeId, providerContext, "", videoId, signal);
-      if (props.video?.is_hidden || !props.embedUrl) return [];
+      if (props.video?.is_hidden) return [];
       const episode = props.episode;
+      const singleEpisode = isPositiveId(episode?.seq_number_start) &&
+        episode.seq_number_start === episode.seq_number_end;
       identifyAnime?.({
         anilistId: Number(props.anime.anilist_id) || undefined,
         malId: Number(props.anime.mal_id) || undefined,
         isMovie: props.anime.type === "movie",
-        episodeNumber: episode?.seq_number_start === episode?.seq_number_end
-          ? episode?.seq_number_start : undefined,
+        episodeNumber: singleEpisode ? episode.seq_number_start : undefined,
+        videoTitle: singleEpisode ? {
+          names: [props.anime.title, props.anime.title_ja, props.anime.title_it]
+            .filter((name): name is string => typeof name === "string" && !!name.trim()),
+          episode: Number(episode.number),
+        } : undefined,
       });
+      if (!props.embedUrl) return [];
       const player = new URL(props.embedUrl, baseHost);
       if (player.protocol !== "https:" || !/^(?:www\.)?vixcloud\.(?:co|cc)$/.test(player.hostname)) return [];
       embedCandidate = player.href;
@@ -173,11 +182,21 @@ export const getStream = async function (args: {
   includeItalianSubtitles?: boolean;
 }): Promise<Stream[]> {
   let anime: AnimeSubtitleIdentity | undefined;
-  const streams = await getPrimaryStreams({
+  let animeGG: Promise<Stream | undefined> | undefined;
+  const primary = await getPrimaryStreams({
     ...args,
-    identifyAnime: args.includeItalianSubtitles === false ? undefined : value => {anime = value;},
+    identifyAnime: value => {
+      anime = value;
+      if (value.videoTitle) {
+        animeGG = resolveAnimeGG(value.videoTitle, args.providerContext, args.signal);
+      }
+    },
   });
-  if (!anime || !streams.length || args.signal?.aborted) return streams;
-  const title = await resolveAnimeSubtitleTitle(anime, args.providerContext).catch(() => undefined);
+  if (args.signal?.aborted) return primary;
+  const subtitleTitle = anime && args.includeItalianSubtitles !== false && (primary.length || animeGG)
+    ? resolveAnimeSubtitleTitle(anime, args.providerContext).catch(() => undefined)
+    : undefined;
+  const [extra, title] = await Promise.all([animeGG, subtitleTitle]);
+  const streams = extra && !args.signal?.aborted ? deduplicateStreams([...primary, extra]) : primary;
   return withItalianPlayback(streams, title, args.providerContext, args.signal, true);
 };
