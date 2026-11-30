@@ -114,7 +114,7 @@ function mappingPayload(anilistId, tmdbId) {
   };
 }
 
-function createEpisodeContext({ anilistId, tmdbId, complete, tmdbSeason = 2 }) {
+function createEpisodeContext({ anilistId, tmdbId, complete, tmdbSeason = 2, special = false }) {
   const calls = [];
   const context = {
     cheerio,
@@ -127,7 +127,10 @@ function createEpisodeContext({ anilistId, tmdbId, complete, tmdbSeason = 2 }) {
           return { data: { episodes_count: 1, anilist_id: anilistId } };
         }
         if (url === ANIBRIDGE_MAPPINGS_URL) {
-          return { data: mappingPayload(anilistId, tmdbId) };
+          return { data: special ? {
+            $meta: {schema_version: "3.0.3"},
+            [`anilist:${anilistId}`]: {"tvdb_show:777:s0": {1: "2"}},
+          } : mappingPayload(anilistId, tmdbId) };
         }
         if (url.includes("/info_api/99/1?start_range=0&end_range=31")) {
           return { data: { episodes: [{ id: 9001, number: "1" }] } };
@@ -141,7 +144,21 @@ function createEpisodeContext({ anilistId, tmdbId, complete, tmdbSeason = 2 }) {
           return { data: tmdbDetails };
         }
         if (url.startsWith("https://api.ani.zip/mappings?")) {
-          return { data: aniZipPayload };
+          return { data: special ? {episodes: {}} : aniZipPayload };
+        }
+        if (special && url.includes("tab=series")) {
+          return {data: '<html>TheTVDB<a href="/series/fixture/edit">Edit</a></html>'};
+        }
+        if (special && url.endsWith("/series/fixture/seasons/official/0")) {
+          return {data: `<html>TheTVDB<table>
+            <tr><td>S00E02</td><td><a href="/series/fixture/episodes/22">Speciale</a></td></tr>
+            <tr><td>S00E01</td><td><a href="/series/fixture/episodes/11">Altro speciale</a></td></tr>
+          </table></html>`};
+        }
+        if (special && url.endsWith("/series/fixture/episodes/22")) {
+          return {data: `<html>TheTVDB
+            <div class="change_translation_text" data-language="ita" data-title="Titolo speciale"><p>Sinossi speciale</p></div>
+            <img src="https://artworks.thetvdb.com/banners/episodes/777/22.jpg"></html>`};
         }
         throw new Error(`Unexpected URL: ${url}`);
       },
@@ -235,6 +252,7 @@ function createEpisodeContext({ anilistId, tmdbId, complete, tmdbSeason = 2 }) {
   });
   assert.strictEqual(completeEpisodes[0].title, "Titolo TMDB");
   assert.strictEqual(completeEpisodes[0].synopsis, "Sinossi TMDB");
+  assert(!complete.calls.some((url) => url.includes("thetvdb.com")));
   assert.strictEqual(
     complete.calls.some((url) => url.startsWith("https://api.ani.zip/")),
     false,
@@ -252,6 +270,7 @@ function createEpisodeContext({ anilistId, tmdbId, complete, tmdbSeason = 2 }) {
   });
   assert.strictEqual(partialEpisodes[0].title, "Titolo italiano");
   assert.strictEqual(partialEpisodes[0].synopsis, "English overview");
+  assert(!partial.calls.some((url) => url.includes("thetvdb.com")));
   assert.strictEqual(
     partialEpisodes[0].thumbnail,
     "https://img.test/episode-1.jpg",
@@ -288,6 +307,15 @@ function createEpisodeContext({ anilistId, tmdbId, complete, tmdbSeason = 2 }) {
     },
     "a verified TMDB season link must provide metadata when AniBridge has no target for that season",
   );
+
+  const special = createEpisodeContext({anilistId: 1004, special: true});
+  const [specialEpisode] = await getEpisodes({url: "99|1|1", providerContext: special.context});
+  assert.strictEqual(specialEpisode.title, "Titolo speciale");
+  assert.strictEqual(specialEpisode.titleKey, undefined);
+  assert.strictEqual(specialEpisode.synopsis, "Sinossi speciale");
+  assert.strictEqual(specialEpisode.thumbnail, "https://artworks.thetvdb.com/banners/episodes/777/22.jpg");
+  assert.strictEqual(specialEpisode.sourceEpisodeNumber, 1);
+  assert(!special.calls.some(url => url.endsWith("/episodes/11")));
 
   console.log("animeunity anizip: OK");
 })().catch((error) => {

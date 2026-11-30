@@ -15,6 +15,7 @@ import {
 import { resolveTmdbEpisodeSeasonMetadata } from "./tmdb";
 import { resolveAniZipEpisodeFallbacks } from "./anizip";
 import { parseAnimeUnityEpisodeSpan } from "./episodeRecords";
+import { resolveTvdbEpisodeFallbacks } from "./tvdb";
 
 export function selectUnambiguousMappedEpisode<T extends { episodeNumber: number }>(
   episodes: T[],
@@ -24,6 +25,60 @@ export function selectUnambiguousMappedEpisode<T extends { episodeNumber: number
     episodeNumbers.includes(episode.episodeNumber)
   );
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+async function enrichEpisodesFromTvdb(
+  episodes: EpisodeLink[],
+  knownByLink: ReadonlyMap<string, EpisodeLink>,
+  providerContext: ProviderContext,
+): Promise<EpisodeLink[]> {
+  const seasons = new Map<string, {
+    tvdbShowId: number;
+    seasonNumber: number;
+    episodes: Array<{index: number; number: number}>;
+  }>();
+  episodes.forEach((episode, index) => {
+    if (knownByLink.has(episode.link) ||
+      (!episode.titleKey && episode.synopsis && episode.thumbnail)) return;
+    const mappings = episode.externalMappings?.filter(mapping => mapping.provider === "tvdb_show");
+    if (mappings?.length !== 1) return;
+    const {id, seasonNumber, episodeNumbers} = mappings[0];
+    const tvdbShowId = Number(id);
+    const number = episodeNumbers[0];
+    if (!Number.isSafeInteger(tvdbShowId) || tvdbShowId <= 0 ||
+      seasonNumber == null || !Number.isSafeInteger(seasonNumber) || seasonNumber < 0 ||
+      episodeNumbers.length !== 1 || !Number.isSafeInteger(number) || number <= 0) return;
+    const key = `${tvdbShowId}:${seasonNumber}`;
+    const group = seasons.get(key) || {tvdbShowId, seasonNumber, episodes: []};
+    group.episodes.push({index, number});
+    seasons.set(key, group);
+  });
+
+  await Promise.all(Array.from(seasons.values(), async ({tvdbShowId, seasonNumber, episodes: requests}) => {
+    const fallback = await resolveTvdbEpisodeFallbacks({
+      providerContext,
+      tvdbShowId,
+      seasonNumber,
+      episodeNumbers: requests.map(({number}) => number),
+    }).catch(() => []);
+    const byNumber = new Map(fallback.map(row => [row.episodeNumber, row]));
+    for (const {index, number} of requests) {
+      const row = byNumber.get(number);
+      if (!row) continue;
+      const episode = episodes[index];
+      const title = episode.titleKey ? row.title : undefined;
+      episodes[index] = {
+        ...episode,
+        title: title || episode.title,
+        titleKey: title ? undefined : episode.titleKey,
+        titleParams: title ? undefined : episode.titleParams,
+        synopsis: episode.synopsis || row.synopsis,
+        thumbnail: episode.thumbnail || row.thumbnail,
+        ...(providerContext.metadataTasks ? {metadataSources: {...episode.metadataSources, tvdb: row}} : {}),
+      };
+    }
+  }));
+  return episodes;
 }
 
 function normalizeEpisodeNumber(value: unknown): string | undefined {
@@ -457,7 +512,7 @@ export const getEpisodes = async function ({
       ])
     );
 
-    return tmdbResolved.map(({ episode, tmdbEpisode }, index) => {
+    const enrichedEpisodes = tmdbResolved.map(({ episode, tmdbEpisode }, index) => {
       const fallback = fallbackByIndex.get(index);
       if (!fallback) return episode;
       const fallbackTitle = !tmdbEpisode?.title?.value
@@ -472,6 +527,7 @@ export const getEpisodes = async function ({
         thumbnail: episode.thumbnail || fallback.thumbnail,
       };
     });
+    return await enrichEpisodesFromTvdb(enrichedEpisodes, knownByLink, providerContext);
   } catch (err) {
     console.error("animeunity episodes error", err);
     return [];
