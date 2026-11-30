@@ -1,4 +1,9 @@
 import {ProviderContext, Stream} from "../types";
+import {resolveVixsrcStream} from "../vixsrcExtractor";
+import {parseAniZipMetadata} from "../animeunity/anizip/parser";
+import {resolveAnimeGG} from "../utils/animegg";
+import {ItalianPlaybackTitle, withItalianPlayback} from "../utils/italianPlayback";
+import {readCinemetaMeta} from "./meta";
 
 type TorrentioStream = {
   name?: string;
@@ -86,6 +91,61 @@ const languageLabel = (value: string) => {
   return "";
 };
 
+async function resolveTorrentioAnime(
+  meta: Awaited<ReturnType<typeof readCinemetaMeta>>,
+  title: ItalianPlaybackTitle,
+  providerContext: ProviderContext,
+  signal: AbortSignal,
+): Promise<Stream | undefined> {
+  const genres = meta?.genres || [];
+  const countries = Array.isArray(meta?.country) ? meta.country.join(",") : meta?.country || "";
+  if (!genres.some(genre => /^anime$/i.test(genre)) &&
+      !(genres.some(genre => /^animation$/i.test(genre)) && /\bjapan\b/i.test(countries))) return;
+  try {
+    const {data} = await providerContext.axios.get("https://api.ani.zip/mappings", {
+      params: {imdb_id: title.imdbId}, signal, timeout: 4500,
+    });
+    const mapping = parseAniZipMetadata(data);
+    if (mapping.imdbId !== title.imdbId ||
+        (title.tmdbId && String(mapping.tmdbId) !== String(title.tmdbId))) return;
+    const entry = title.episode;
+    const matches = entry && mapping.episodes.filter(episode =>
+      episode.seasonNumber === entry.season && episode.episodeNumber === entry.episode,
+    );
+    const episode = matches?.length === 1 ? matches[0].sourceEpisodeNumber
+      : !entry && mapping.mediaType === "movie" ? 1 : undefined;
+    if (!episode) return;
+    // Generic localized aliases are sometimes shared by a series and its specials.
+    const names = [data.titles?.en, meta?.name]
+      .filter((value): value is string => typeof value === "string" && !!value.trim());
+    return resolveAnimeGG({names, episode}, providerContext, signal);
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveExtraStreams(
+  request: ReturnType<typeof parseWatchLink>,
+  providerContext: ProviderContext,
+  signal: AbortSignal,
+): Promise<{title?: ItalianPlaybackTitle; streams: Stream[]}> {
+  const imdbId = request.imdbId.toLowerCase();
+  const isEpisode = request.type === "series";
+  if (signal.aborted || (request.type !== "movie" && !isEpisode) ||
+      (isEpisode && (!request.season || Number(request.episode) < 1))) return {streams: []};
+  const episode = isEpisode ? {season: Number(request.season), episode: Number(request.episode)} : undefined;
+  const path = episode ? `tv/${imdbId}/${episode.season}/${episode.episode}` : `movie/${imdbId}`;
+  const vixTask = resolveVixsrcStream({
+    url: `https://vixsrc.to/${path}`, server: "VixSrc", providerContext, signal, timeoutMs: 4500,
+  }).catch(() => null);
+  const result = await readCinemetaMeta(request.type, imdbId, providerContext, signal).catch(() => undefined);
+  const meta = (result?.imdb_id || result?.id)?.toLowerCase() === imdbId ? result : undefined;
+  const tmdbId = meta?.moviedb_id;
+  const title = {imdbId, tmdbId, episode};
+  const [vix, anime] = await Promise.all([vixTask, resolveTorrentioAnime(meta, title, providerContext, signal)]);
+  return {title, streams: [vix, anime].filter((stream): stream is Stream => !!stream)};
+}
+
 export const getStream = async function ({
   link,
   type,
@@ -118,12 +178,20 @@ export const getStream = async function ({
     request.type === "series" && request.season && request.episode
       ? `${request.imdbId}:${request.season}:${request.episode}`
       : request.imdbId;
-  const response = await providerContext.axios.get(
+  const playbackSignal = signal || new AbortController().signal;
+  if (playbackSignal.aborted) return [];
+  const torrentioTask = providerContext.axios.get(
     `${config.baseUrl}/${optionPath}stream/${request.type}/${itemId}.json`,
     {signal, timeout: 15000},
   );
 
-  return ((response.data?.streams || []) as TorrentioStream[])
+  const [torrentio, extras] = await Promise.allSettled([
+    torrentioTask,
+    resolveExtraStreams(request, providerContext, playbackSignal),
+  ]);
+  if (playbackSignal.aborted) return [];
+  const response = torrentio.status === "fulfilled" ? torrentio.value : undefined;
+  const torrents = ((response?.data?.streams || []) as TorrentioStream[])
     .map((item): Stream | undefined => {
       const combinedTitle = `${item.name || ""} ${item.title || ""}`.trim();
       const quality = qualityFrom(combinedTitle);
@@ -147,4 +215,12 @@ export const getStream = async function ({
       };
     })
     .filter((stream): stream is Stream => Boolean(stream));
+  const additional = extras.status === "fulfilled" ? extras.value : {streams: []};
+  const streams = await withItalianPlayback(
+    [...torrents, ...additional.streams], additional.title, providerContext, playbackSignal,
+  );
+  if (!streams.length && torrentio.status === "rejected" && !playbackSignal.aborted) {
+    throw torrentio.reason;
+  }
+  return streams.filter(stream => qualityAllowed(stream.quality, config.qualityFilter));
 };

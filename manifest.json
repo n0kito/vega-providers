@@ -45,7 +45,7 @@
   {
     "display_name": "Torrentio",
     "value": "torrentio",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/torrentio.png",
     "type": "global",
     "disabled": false,

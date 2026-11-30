@@ -93,6 +93,31 @@ const createContext = (values, responseData, requests) => ({
     ),
   );
 
+  const {load} = require("cheerio");
+  const fallbackContext = createContext({}, {}, []);
+  fallbackContext.cheerio = {load};
+  fallbackContext.commonHeaders = {};
+  fallbackContext.axios.get = async (url) => {
+    if (url.includes("torrentio.strem.fun")) throw Error("Torrentio unavailable");
+    if (url === "https://vixsrc.to/tv/tt0944947/1/2") {
+      return {data: 'window.masterPlaylist = {url: "https://example.test/master.m3u8"}'};
+    }
+    if (url.endsWith("/meta/series/tt0944947.json")) {
+      return {data: {meta: {imdb_id: "tt0944947", moviedb_id: 1399, genres: ["Drama"]}}};
+    }
+    if (url === "https://embed.vidrift.net/api/subtitles/tv/1399/1/2/it") {
+      return {data: "WEBVTT\n\n00:01.000 --> 00:02.000\nCiao."};
+    }
+    throw Error("Unexpected request " + url);
+  };
+  const fallback = await streamModule.getStream({
+    link: "https://torrentio.local/watch/series/tt0944947/1/2",
+    type: "series",
+    providerContext: fallbackContext,
+  });
+  assert.deepEqual(fallback.map(item => item.server), ["VixSrc"]);
+  assert.equal(fallback[0].subtitles[0].title, "Italiano (VidRift)");
+
   const postRequests = [];
   const posts = await postsModule.getPosts({
     filter: "movie/top",

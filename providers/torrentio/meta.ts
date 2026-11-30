@@ -15,6 +15,7 @@ type CinemetaMeta = {
   imdb_id?: string;
   type?: string;
   name?: string;
+  moviedb_id?: number | string;
   description?: string;
   poster?: string;
   background?: string;
@@ -53,6 +54,19 @@ const watchLink = (
 const episodeTitle = (video: CinemetaVideo, episode: number) =>
   video.name ? `E${episode} - ${video.name}` : `Episode ${episode}`;
 
+export async function readCinemetaMeta(
+  type: string,
+  imdbId: string,
+  providerContext: ProviderContext,
+  signal?: AbortSignal,
+): Promise<CinemetaMeta | undefined> {
+  const response = await providerContext.axios.get(
+    `https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`,
+    {signal, timeout: 5000},
+  );
+  return response.data?.meta;
+}
+
 export const getMeta = async function ({
   link,
   providerContext,
@@ -61,10 +75,7 @@ export const getMeta = async function ({
   providerContext: ProviderContext;
 }): Promise<Info> {
   const {type, imdbId} = parseMetaLink(link);
-  const response = await providerContext.axios.get(
-    `https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`,
-  );
-  const meta = response.data?.meta as CinemetaMeta | undefined;
+  const meta = await readCinemetaMeta(type, imdbId, providerContext);
   if (!meta) throw new Error(`No Cinemeta metadata found for ${imdbId}`);
 
   const linkList: Link[] = [];
