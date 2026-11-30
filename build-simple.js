@@ -258,6 +258,8 @@ class ProviderBuilder {
           continue;
         }
         try {
+          // Vega declares __awaiter in the scope that loads the provider.
+          const isolateHelpers = provider === "altadefinizionez";
           esbuild.buildSync({
             entryPoints: [srcFile],
             outfile: srcFile,
@@ -268,8 +270,11 @@ class ProviderBuilder {
             target: "es2015",
             logLevel: "silent",
             banner: {
-              js: "var module = { exports: exports };",
+              js: isolateHelpers
+                ? "var module = { exports: exports }; (function () {"
+                : "var module = { exports: exports };",
             },
+            ...(isolateHelpers ? {footer: {js: "})();"}} : {}),
           });
           bundledCount++;
         } catch (error) {

@@ -1,8 +1,9 @@
 const assert = require("assert");
 const cheerio = require("cheerio");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const { extractVixsrcData } = require("../dist/altadefinizionez/hosts/vixsrc.js");
-const { getStream } = require("../dist/altadefinizionez/stream.js");
 const { extractMixdropData } = require("../dist/altadefinizionez/hosts/mixdrop.js");
 const {
   extractDroploadData,
@@ -14,6 +15,22 @@ const {
   buildStreamHgRedirectUrl,
   extractDirectMediaCandidates,
 } = require("../dist/altadefinizionez/utils/streamhg.js");
+
+function executeLikeVega(name) {
+  const code = fs.readFileSync(path.join(__dirname, "../dist/altadefinizionez", name + ".js"), "utf8");
+  return new Function(
+    "context",
+    `const exports = context.exports;
+     const __awaiter = context.__awaiter;
+     const Object = context.Object;
+     const console = context.console;
+     const Promise = context.Promise;
+     ${code}
+     return exports;`,
+  )({exports: {}, __awaiter: () => {}, Object, console, Promise});
+}
+
+const {getStream} = executeLikeVega("stream");
 
 function createPackedHtml(payload) {
   return `eval(function(p,a,c,k,e,d){return p}('${payload}',36,0,'|'.split('|')))`;
@@ -132,6 +149,10 @@ async function checkVidxgo() {
 }
 
 async function run() {
+  assert.equal(typeof executeLikeVega("posts").getPosts, "function");
+  assert.equal(typeof executeLikeVega("meta").getMeta, "function");
+  assert.ok(Array.isArray(executeLikeVega("catalog").catalog));
+
   // vixsrc
   const vixHtml = `
     <script>
