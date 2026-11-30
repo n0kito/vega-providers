@@ -2,12 +2,14 @@ import {AES} from "@stablelib/aes";
 import {GCM} from "@stablelib/gcm";
 import {ProviderContext, Stream} from "../../types";
 import {ItalianPlaybackTitle, withItalianPlayback} from "./index";
+import {hexToBytes, mediaUrl, verifyHls} from "./verifyHls";
 
 type PlaybackHeaders = Record<string, string>;
 type VideoSource = Omit<Stream, "headers">;
 type Episode = {season: number; episode: number};
 
 const TIMEOUT = 2300;
+const VIDROCK_TIMEOUT = 8500;
 const VIDORA = "https://vidora.ac";
 const VIDROCK = "https://vidrock.net";
 const VIDZEE_PLAYER = "https://player.vidzee.wtf";
@@ -17,21 +19,9 @@ function requestHeaders(origin: string, context: ProviderContext): PlaybackHeade
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36"};
 }
 
-function mediaUrl(value: unknown): string | undefined {
-  if (typeof value !== "string" || !value.startsWith("https://")) return;
-  try {
-    const url = new URL(value);
-    if (url.hostname && !url.username && !url.password) return value;
-  } catch {}
-}
-
 function readQuality(value: unknown): Stream["quality"] {
   const quality = String(value || "").match(/^(360|480|720|1080|2160)p?$/i)?.[1];
   return quality as Stream["quality"];
-}
-
-function hexToBytes(hex: string): Uint8Array {
-  return Uint8Array.from(hex.match(/../g) || [], pair => Number.parseInt(pair, 16));
 }
 
 function base64ToBytes(value: string): Uint8Array {
@@ -39,110 +29,21 @@ function base64ToBytes(value: string): Uint8Array {
   return Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")), char => char.charCodeAt(0));
 }
 
-function playlistText(data: unknown): string | undefined {
-  if (typeof data !== "string") return;
-  const text = data.trimStart();
-  if (/^#EXTM3U\b/.test(text) && /^#EXT(?:INF:|-X-STREAM-INF:)/m.test(text)) return text;
-}
-
-function firstPlaylistUri(playlist: string): string | undefined {
-  return playlist.split(/\r?\n/).map(line => line.trim()).find(line => !!line && !line.startsWith("#"));
-}
-
-async function readInitializationPrefix(
-  bytes: Uint8Array,
-  keyTag: string,
-  playlistUrl: string,
-  context: ProviderContext,
-  options: {headers: PlaybackHeaders; timeout: number; signal: AbortSignal},
-): Promise<Uint8Array | undefined> {
-  if (!/(?:^|,)METHOD=AES-128(?:,|$)/.test(keyTag)) return bytes;
-  const keyUri = keyTag.match(/(?:^|,)URI="([^"]+)"/)?.[1];
-  const iv = keyTag.match(/(?:^|,)IV=0x([\da-f]{32})(?:,|$)/i)?.[1];
-  if (!keyUri || !iv || bytes.length < 16) return;
-  const keyUrl = mediaUrl(new URL(keyUri, playlistUrl).href);
-  if (!keyUrl) return;
-  const {data} = await context.axios.get<ArrayBuffer>(keyUrl, {
-    ...options, maxContentLength: 16, responseType: "arraybuffer",
-  });
-  const key = new Uint8Array(data);
-  if (key.length !== 16) return;
-  const prefix = new Uint8Array(16);
-  const cipher = new AES(key);
-  cipher.decryptBlock(bytes, prefix);
-  cipher.clean();
-  const ivBytes = hexToBytes(iv);
-  return prefix.map((byte, index) => byte ^ ivBytes[index]);
-}
-
-async function verifyHls(
-  link: string,
-  headers: PlaybackHeaders,
-  context: ProviderContext,
-  signal: AbortSignal,
-): Promise<string | undefined> {
-  const options = {headers, timeout: TIMEOUT, signal};
-  const load = (uri: string) => context.axios.get<string>(uri, {...options, responseType: "text"})
-    .then(({data}) => playlistText(data));
-  const master = await load(link);
-  if (!master) return;
-  let playlist = master;
-  if (master.includes("#EXT-X-STREAM-INF:")) {
-    const variant = firstPlaylistUri(master);
-    if (!variant) return;
-    link = new URL(variant, link).href;
-    const media = await load(link);
-    if (!media) return;
-    playlist = media;
-  }
-  const map = /^#EXT-X-MAP:[^\r\n]*\bURI="([^"]+)"/m.exec(playlist);
-  const segment = map?.[1] || firstPlaylistUri(playlist);
-  if (!segment) return;
-  const offset = Number((map
-    ? map[0].match(/\bBYTERANGE="\d+@(\d+)"/)
-    : playlist.match(/^#EXT-X-BYTERANGE:\d+@(\d+)/m))?.[1] || 0);
-  const segmentUrl = mediaUrl(new URL(segment, link).href);
-  if (!segmentUrl || !Number.isSafeInteger(offset)) return;
-  const response = await context.axios.get<ArrayBuffer>(segmentUrl, {
-    ...options,
-    headers: {...headers, Range: `bytes=${offset}-${offset + 31}`},
-    maxContentLength: 65536,
-    responseType: "arraybuffer",
-  });
-  const body = new Uint8Array(response.data);
-  if (response.status !== 206 && !(response.status === 200 && map && offset === 0 && body.length <= 65536)) return;
-  let bytes = body.subarray(0, 16);
-  if (bytes.length < 8) return;
-  if (map?.index != null) {
-    const key = [...playlist.slice(0, map.index).matchAll(/^#EXT-X-KEY:([^\r\n]+)/gm)].pop()?.[1];
-    if (key) {
-      const prefix = await readInitializationPrefix(bytes, key, link, context, options);
-      if (!prefix) return;
-      bytes = prefix;
-    }
-  }
-  const box = String.fromCharCode(...bytes.subarray(4, 8));
-  // Some web players strip image containers before giving chunks to their decoder.
-  if (bytes[0] === 0x47 || /^(?:ftyp|styp|moof|moov|sidx)$/.test(box) ||
-      (!map && /^#EXT-X-KEY:[^\r\n]*\bMETHOD=AES-128(?:,|$)/m.test(playlist))) {
-    return master;
-  }
-}
-
 async function verifySource(
   source: VideoSource,
   headers: PlaybackHeaders,
   context: ProviderContext,
   signal: AbortSignal,
+  timeout = TIMEOUT,
 ): Promise<Stream | undefined> {
   try {
     if (signal?.aborted) return;
-    const options = {headers, timeout: TIMEOUT, signal};
+    const options = {headers, timeout, signal};
     if (source.type === "mp4") {
       const response = await context.axios.head(source.link, options);
       if (!/^video\/mp4\b/i.test(String(response.headers["content-type"]))) return;
     } else {
-      const data = await verifyHls(source.link, headers, context, signal);
+      const data = await verifyHls(source.link, headers, context, signal, timeout);
       if (!data) return;
       const sizes = Array.from(data.matchAll(/^#EXT-X-STREAM-INF:[^\r\n]*?\bRESOLUTION=(\d+)x(\d+)/gm));
       if (sizes.length) {
@@ -229,7 +130,7 @@ async function getVidRockKey(context: ProviderContext, signal: AbortSignal): Pro
   const cached = context.cache?.getString(cacheKey)?.match(/^(\d+):([\da-f]{64})$/i);
   if (cached && Date.now() - Number(cached[1]) < 3600000) return hexToBytes(cached[2]);
   const headers = requestHeaders(VIDROCK, context);
-  const options = {headers, timeout: TIMEOUT, signal, responseType: "text" as const};
+  const options = {headers, timeout: VIDROCK_TIMEOUT, signal, responseType: "text" as const};
   const {data: html} = await context.axios.get<string>(VIDROCK, options);
   const asset = typeof html === "string" && html.match(/<script\b[^>]*\bsrc=["'](\/assets\/index-[\w-]+\.js)["']/i)?.[1];
   if (!asset) return;
@@ -316,7 +217,7 @@ async function resolveVidRock(path: string, context: ProviderContext, signal: Ab
   const headers = requestHeaders(VIDROCK, context);
   const mediaHeaders = {...headers, Origin: VIDROCK};
   const {data} = await context.axios.get<Record<string, VidRockSource>>(`${VIDROCK}/api/${path}`, {
-    headers: {...headers, Referer: `${VIDROCK}/${path}`}, timeout: TIMEOUT, signal,
+    headers: {...headers, Referer: `${VIDROCK}/${path}`}, timeout: VIDROCK_TIMEOUT, signal,
   });
   if (!data || typeof data !== "object") return [];
   const candidates = Object.entries(data).filter(([server, source]) =>
@@ -337,7 +238,7 @@ async function resolveVidRock(path: string, context: ProviderContext, signal: Ab
       if (!link) return;
       return verifySource({
         server: `VidRock ${server}`, type: source.type === "mp4" ? "mp4" : "m3u8", link,
-      }, mediaHeaders, context, signal);
+      }, mediaHeaders, context, signal, VIDROCK_TIMEOUT);
     }));
   return sources.filter((stream): stream is Stream => !!stream)
     .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality));

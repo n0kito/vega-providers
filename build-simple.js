@@ -3,6 +3,22 @@ const path = require("path");
 const { execSync } = require("child_process");
 const { minify } = require("terser");
 const esbuild = require("esbuild");
+const typescript = require("typescript");
+
+const hermesCryptoCompatibility = {
+  name: "hermes-crypto-compatibility",
+  setup(build) {
+    // These constructors fail when Vega loads the bundle using Hermes new Function.
+    build.onLoad({filter: /[\\/]@stablelib[\\/](?:gcm|ctr)[\\/]lib[\\/](?:gcm|ctr)\.js$/}, args => {
+      const source = fs.readFileSync(args.path, "utf8");
+      const {outputText} = typescript.transpileModule(source, {
+        fileName: args.path,
+        compilerOptions: {allowJs: true, target: typescript.ScriptTarget.ES5},
+      });
+      return {contents: outputText, loader: "js"};
+    });
+  },
+};
 
 // Build configuration
 const PROVIDERS_DIR = "./providers";
@@ -233,7 +249,7 @@ class ProviderBuilder {
   /**
    * Bundle provider modules to avoid runtime require() dependencies
    */
-  bundleProviders() {
+  async bundleProviders() {
     log.build("Bundling provider modules...");
 
     const moduleFiles = [
@@ -260,7 +276,7 @@ class ProviderBuilder {
         try {
           // Vega declares __awaiter in the scope that loads the provider.
           const isolateHelpers = provider === "altadefinizionez";
-          esbuild.buildSync({
+          await esbuild.build({
             entryPoints: [srcFile],
             outfile: srcFile,
             allowOverwrite: true,
@@ -268,6 +284,7 @@ class ProviderBuilder {
             platform: "browser",
             format: "cjs",
             target: "es2015",
+            plugins: [hermesCryptoCompatibility],
             logLevel: "silent",
             banner: {
               js: isolateHelpers
@@ -315,7 +332,7 @@ class ProviderBuilder {
     }
 
     this.organizeFiles();
-    this.bundleProviders();
+    await this.bundleProviders();
 
     // Add minification step (skip if SKIP_MINIFY is set)
     if (!process.env.SKIP_MINIFY) {

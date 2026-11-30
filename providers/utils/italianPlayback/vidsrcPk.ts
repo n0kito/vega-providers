@@ -1,7 +1,9 @@
 import { ProviderContext, Stream } from "../../types";
+import { verifyHls } from "./verifyHls";
 
 const ORIGIN = "https://embed.vidsrc.pk";
 const TIMEOUT = 3000;
+const PROBE_TIMEOUT = 7000;
 const ACTION_TTL = 15 * 60 * 1000;
 const EXPORTS = /\.d\(\w+,\{TR:function\(\)\{return (\w+)\},mU:function\(\)\{return (\w+)\}/;
 
@@ -91,7 +93,7 @@ export async function resolveVidSrcPk(
   try {
     const actions = await loadActions(page, context, signal);
     if (!actions || signal?.aborted) return;
-    const requestPlayback = () => context.axios.post<string>(
+    const requestPlayback = (timeout: number) => context.axios.post<string>(
       page,
       JSON.stringify(episode ? [id, episode.season, episode.episode, "", "auto"] : [id, "", "auto"]),
       {
@@ -101,25 +103,23 @@ export async function resolveVidSrcPk(
           Accept: "text/x-component",
         },
         responseType: "text",
-        timeout: TIMEOUT,
+        timeout,
         signal,
       },
     ).then(response => readPlayback(response.data));
-    const playback = await requestPlayback();
+    const playback = await requestPlayback(TIMEOUT);
     if (!playback || signal?.aborted) return;
     const headers = {Referer: page, Accept: "*/*"};
-    let url = playback.url;
-    if (!playback.italian) {
-      const {data} = await context.axios.get<string>(url.href, {
-        headers, responseType: "text", timeout: TIMEOUT, signal,
-      });
-      if (signal?.aborted || !hasItalianPlaylist(data)) return;
-      // Validation can consume the URL. Resolve a fresh one for the player.
-      const fresh = await requestPlayback();
-      if (!fresh || fresh.url.href === url.href || fresh.provider !== playback.provider) return;
-      url = fresh.url;
-    }
-    if (!signal?.aborted) return {server: "VidSrc.pk", link: url.href, type: "m3u8", headers};
+    const playlist = await verifyHls(playback.url.href, headers, context, signal, PROBE_TIMEOUT);
+    if (!playlist || signal?.aborted) return;
+    const italianInPlaylist = hasItalianPlaylist(playlist);
+    if (!italianInPlaylist && !playback.italian) return;
+
+    // Reading the master can consume its token. The player gets a separate URL.
+    const fresh = await requestPlayback(PROBE_TIMEOUT);
+    if (signal?.aborted || !fresh || fresh.url.href === playback.url.href ||
+        fresh.provider !== playback.provider || (!italianInPlaylist && !fresh.italian)) return;
+    return {server: "VidSrc.pk", link: fresh.url.href, type: "m3u8", headers};
   } catch {
     // A deployment can rotate the playback actions.
     cached = undefined;
