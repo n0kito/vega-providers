@@ -15,9 +15,15 @@ const key = Buffer.alloc(32, 5);
 const iv = Buffer.alloc(12, 8);
 const cipher = createCipheriv("aes-256-gcm", key, iv);
 const encrypted = Buffer.concat([iv, cipher.update(hls), cipher.final(), cipher.getAuthTag()]).toString("base64url");
+const initKey = Buffer.alloc(16, 9);
+const initIv = Buffer.alloc(16, 4);
+const init = Buffer.from("0000001c6674797069736f3500000000", "hex");
+const initCipher = createCipheriv("aes-128-cbc", initKey, initIv);
+const encryptedInit = Buffer.concat([initCipher.update(init), initCipher.final()]);
 
 async function run() {
   const calls = [];
+  let initializationKey = initKey;
   const context = {
     axios: {
       get: async (url, options) => {
@@ -61,8 +67,18 @@ async function run() {
           assert.equal(options.headers.Origin, "https://vidrock.net");
           return {data: "#EXTM3U\n#EXT-X-STREAM-INF:RESOLUTION=3840x1600,BANDWIDTH=8000000\n4k.m3u8"};
         }
-        if (url === "https://cdn.test/1080/4k.m3u8") return {data: "#EXTM3U\n#EXTINF:5,\nsegment.ts"};
-        if (url === "https://cdn.test/1080/segment.ts" || url === "https://vidzee.test/segment.ts") {
+        if (url === "https://cdn.test/1080/4k.m3u8") {
+          return {data: `#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x${initIv.toString("hex")}\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:5,\n#EXT-X-BYTERANGE:1024@256\nsegment.m4s`};
+        }
+        if (url === "https://cdn.test/1080/key.bin") {
+          assert.equal(options.headers.Origin, "https://vidrock.net");
+          return {status: 200, data: initializationKey};
+        }
+        if (url === "https://cdn.test/1080/init.mp4") {
+          assert.equal(options.headers.Range, "bytes=0-31");
+          return {status: 200, data: encryptedInit};
+        }
+        if (url === "https://vidzee.test/segment.ts") {
           assert.equal(options.headers.Range, "bytes=0-31");
           return {status: 206, data: Buffer.alloc(32, 0x47)};
         }
@@ -89,6 +105,10 @@ async function run() {
   assert.equal(withoutPrimary.length, 3);
   assert(calls.includes("https://vidrock.net/api/tv/1399/0/1"));
   assert(calls.some(url => url.includes("type=tv&season=0&episode=1")));
+
+  initializationKey = Buffer.alloc(16, 6);
+  const wrongKey = await withHttpPlayback([], film, context, signal, true);
+  assert(!wrongKey.some(item => item.server === "VidRock Lyra"));
 
   const count = calls.length;
   assert.deepEqual(await withHttpPlayback([original], {...episode, tmdbId: "invalid"}, context, signal, true), [original]);

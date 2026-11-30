@@ -49,6 +49,32 @@ function firstPlaylistUri(playlist: string): string | undefined {
   return playlist.split(/\r?\n/).map(line => line.trim()).find(line => !!line && !line.startsWith("#"));
 }
 
+async function readInitializationPrefix(
+  bytes: Uint8Array,
+  keyTag: string,
+  playlistUrl: string,
+  context: ProviderContext,
+  options: {headers: PlaybackHeaders; timeout: number; signal: AbortSignal},
+): Promise<Uint8Array | undefined> {
+  if (!/(?:^|,)METHOD=AES-128(?:,|$)/.test(keyTag)) return bytes;
+  const keyUri = keyTag.match(/(?:^|,)URI="([^"]+)"/)?.[1];
+  const iv = keyTag.match(/(?:^|,)IV=0x([\da-f]{32})(?:,|$)/i)?.[1];
+  if (!keyUri || !iv || bytes.length < 16) return;
+  const keyUrl = mediaUrl(new URL(keyUri, playlistUrl).href);
+  if (!keyUrl) return;
+  const {data} = await context.axios.get<ArrayBuffer>(keyUrl, {
+    ...options, maxContentLength: 16, responseType: "arraybuffer",
+  });
+  const key = new Uint8Array(data);
+  if (key.length !== 16) return;
+  const prefix = new Uint8Array(16);
+  const cipher = new AES(key);
+  cipher.decryptBlock(bytes, prefix);
+  cipher.clean();
+  const ivBytes = hexToBytes(iv);
+  return prefix.map((byte, index) => byte ^ ivBytes[index]);
+}
+
 async function verifyHls(
   link: string,
   headers: PlaybackHeaders,
@@ -69,9 +95,12 @@ async function verifyHls(
     if (!media) return;
     playlist = media;
   }
-  const segment = playlist.match(/^#EXT-X-MAP:[^\r\n]*\bURI="([^"]+)"/m)?.[1] || firstPlaylistUri(playlist);
+  const map = /^#EXT-X-MAP:[^\r\n]*\bURI="([^"]+)"/m.exec(playlist);
+  const segment = map?.[1] || firstPlaylistUri(playlist);
   if (!segment) return;
-  const offset = Number(playlist.match(/(?:BYTERANGE[:=]"?)\d+@(\d+)/)?.[1] || 0);
+  const offset = Number((map
+    ? map[0].match(/\bBYTERANGE="\d+@(\d+)"/)
+    : playlist.match(/^#EXT-X-BYTERANGE:\d+@(\d+)/m))?.[1] || 0);
   const segmentUrl = mediaUrl(new URL(segment, link).href);
   if (!segmentUrl || !Number.isSafeInteger(offset)) return;
   const response = await context.axios.get<ArrayBuffer>(segmentUrl, {
@@ -80,13 +109,22 @@ async function verifyHls(
     maxContentLength: 65536,
     responseType: "arraybuffer",
   });
-  if (response.status !== 206) return;
-  const bytes = new Uint8Array(response.data).subarray(0, 16);
+  const body = new Uint8Array(response.data);
+  if (response.status !== 206 && !(response.status === 200 && map && offset === 0 && body.length <= 65536)) return;
+  let bytes = body.subarray(0, 16);
   if (bytes.length < 8) return;
+  if (map?.index != null) {
+    const key = [...playlist.slice(0, map.index).matchAll(/^#EXT-X-KEY:([^\r\n]+)/gm)].pop()?.[1];
+    if (key) {
+      const prefix = await readInitializationPrefix(bytes, key, link, context, options);
+      if (!prefix) return;
+      bytes = prefix;
+    }
+  }
   const box = String.fromCharCode(...bytes.subarray(4, 8));
   // Some web players strip image containers before giving chunks to their decoder.
   if (bytes[0] === 0x47 || /^(?:ftyp|styp|moof|moov|sidx)$/.test(box) ||
-      (!playlist.includes("#EXT-X-MAP:") && /^#EXT-X-KEY:[^\r\n]*\bMETHOD=AES-128(?:,|$)/m.test(playlist))) {
+      (!map && /^#EXT-X-KEY:[^\r\n]*\bMETHOD=AES-128(?:,|$)/m.test(playlist))) {
     return master;
   }
 }
