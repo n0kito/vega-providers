@@ -91,15 +91,18 @@ async function checkVidxgo() {
     {kind: "movie", path: "/12345678", suffix: "", result: "expired"},
     {kind: "movie", path: "/12345678", suffix: "", result: "non-manifest"},
     {kind: "movie", path: "/12345678?content=trailer", suffix: "", result: "trailer"},
+    {kind: "movie", path: "/12345678", suffix: "", result: "ok", legacy: true},
+    {kind: "series", path: "/12345678/1/1?se=0", suffix: "/2/3", result: "ok", legacy: true},
   ];
-  for (const {kind, path, suffix, result} of cases) {
+  for (const {kind, path, suffix, result, legacy} of cases) {
     const calls = [];
     const flight = `1:${JSON.stringify(["$", "$L7", null, {item: {id: 42, kind, imdbId: "tt12345678"}}])}\n`;
     const html = `<div class="ratio">
       <iframe src="${vidxgo}/12345678?content=trailer"></iframe>
       <iframe src="https://v.vidxgo.co.invalid${path}"></iframe>
       <iframe src="${vidxgo}${path}"></iframe>
-      </div><script>self.__next_f.push(${JSON.stringify([1, flight])})</script>`;
+      </div>${legacy ? '<div data-imdb-id="tt12345678"></div>' :
+        `<script>self.__next_f.push(${JSON.stringify([1, flight])})</script>`}`;
     const signal = new AbortController().signal;
     const tokenUrl = vidxgo + "/t/12345678" + suffix;
     const fallback = kind === "movie" ? "movie/tt12345678" : "tv/tt12345678" + suffix;
@@ -129,7 +132,7 @@ async function checkVidxgo() {
               return {data: result === "non-manifest" ? "<html>Error</html>" :
                 "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nvariant.m3u8\n"};
             }
-            if (url === "https://vixsrc.to/" + fallback) {
+            if (!legacy && url === "https://vixsrc.to/" + fallback) {
               return {data: `window.masterPlaylist = {url: '${vixsrc}'}`};
             }
             return {data: ""};
@@ -139,7 +142,9 @@ async function checkVidxgo() {
     });
     assert.deepEqual(calls.filter(url => url.startsWith(vidxgo + "/")), result === "trailer" ? [] : [tokenUrl]);
     assert.equal(calls.includes(manifest), ["ok", "non-manifest"].includes(result));
-    assert.deepEqual(streams.map(item => item.server), result === "ok" ? ["VidXGo", "VixSrc 1"] : ["VixSrc 1"]);
+    const expectedServers = legacy ? [] : ["VixSrc 1"];
+    if (result === "ok") expectedServers.unshift("VidXGo");
+    assert.deepEqual(streams.map(item => item.server), expectedServers);
     if (result === "ok") {
       assert.equal(streams[0].link, manifest);
       assert.equal(streams[0].type, "m3u8");

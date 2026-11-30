@@ -430,13 +430,14 @@ const getMovieStreams = async (
   }
 
   const extracted = await extractMostraguardaStreams(links, providerContext, signal);
-  const withFallback = await appendGlobalVixsrcFallback({
-    streams: extracted,
-    candidateUrls: fallbackCandidateUrls,
+  const streams = await withVidxgoAndFallback(
+    extracted,
+    findVidxgoEmbed($, finalUrl, imdbId),
+    fallbackCandidateUrls,
     providerContext,
-    signal,
-  });
-  return withHttpPlayback(withFallback, identity, providerContext, signal);
+    signal
+  );
+  return withHttpPlayback(streams, identity, providerContext, signal);
 };
 
 const getSeriesStreams = async (
@@ -488,23 +489,14 @@ const getSeriesStreams = async (
   );
   const identity = {imdbId, tmdbId: tmdbIds.length === 1 ? tmdbIds[0] : undefined, episode: parsedEpisode};
 
-  if (title) {
-    const streams = await withVidxgoAndFallback(
-      extracted,
-      findVidxgoEmbed($, finalUrl, imdbId, parsedEpisode),
-      fallbackCandidateUrls,
-      providerContext,
-      signal,
-    );
-    return withHttpPlayback(streams, identity, providerContext, signal);
-  }
-  const withFallback = await appendGlobalVixsrcFallback({
-    streams: extracted,
-    candidateUrls: fallbackCandidateUrls,
+  const streams = await withVidxgoAndFallback(
+    extracted,
+    findVidxgoEmbed($, finalUrl, imdbId, parsedEpisode),
+    fallbackCandidateUrls,
     providerContext,
-    signal,
-  });
-  return withHttpPlayback(withFallback, identity, providerContext, signal);
+    signal
+  );
+  return withHttpPlayback(streams, identity, providerContext, signal);
 };
 
 export const getStream = async function ({
