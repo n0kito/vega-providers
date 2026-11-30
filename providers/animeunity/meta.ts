@@ -2,6 +2,7 @@ import { ContentInventory, Info, ProviderContext } from "../types";
 import {
   buildMetaFromInfo,
   extractAnimeId,
+  mapRelatedBase,
   MetaPayload,
   parseAnimeFromHtml,
   RelatedItem,
@@ -213,7 +214,7 @@ async function mapWithConcurrency<T, R>(
   return output;
 }
 
-async function resolveRelatedImages(
+async function resolveTitleCards(
   items: RelatedItem[],
   axios: ProviderContext["axios"],
   baseHost: string,
@@ -333,7 +334,10 @@ export const getMeta = async function ({
     const supplementalPromise = purpose === "hero"
       ? null
       : captureAsync(Promise.all([
-          resolveRelatedImages(metaPayload.relatedBase, axios, baseHost),
+          resolveTitleCards(metaPayload.relatedBase, axios, baseHost),
+          isCxSource(baseHost)
+            ? resolveTitleCards(mapRelatedBase(info.recommendations, baseHost), axios, baseHost)
+            : undefined,
           resolveAnimeUnityTrailer({
             axios,
             anilistId: providerIds.anilistId,
@@ -445,7 +449,7 @@ export const getMeta = async function ({
     if (supplementalResult && "error" in supplementalResult) {
       throw supplementalResult.error;
     }
-    const [related, trailer] = supplementalResult?.value || [[], undefined];
+    const [related, recommendations, trailer] = supplementalResult?.value || [[], undefined, undefined];
     const artwork = selectTmdbPreferredArtwork({
       tmdb: tmdbMetadata,
       tvdb: tvdbMetadata,
@@ -504,6 +508,7 @@ export const getMeta = async function ({
         }} : {}),
       },
       related,
+      ...(recommendations !== undefined ? {recommendations} : {}),
       linkList: seasonLinksResult.value.map(group => {
         if (!group.episodesLink || !info.preferredAudio) return group;
         const parts = group.episodesLink.split("|");

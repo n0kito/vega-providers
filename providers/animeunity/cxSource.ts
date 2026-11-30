@@ -164,7 +164,16 @@ function asRelated(anime: any) {
     dub: anime.variants?.some((variant: any) => variant.language === "ita")};
 }
 
-export function normalizeCxTitle(props: any, language?: string, related = true) {
+function normalizeTitleCards(entries: unknown, currentId: number) {
+  if (!Array.isArray(entries)) return [];
+  return Array.from(new Map(
+    entries
+      .filter(entry => isPositiveId(entry?.id) && entry.id !== currentId)
+      .map(entry => [entry.id, asRelated(entry)]),
+  ).values());
+}
+
+export function normalizeCxTitle(props: any, language?: string, includeTitleCards = true) {
   const {anime} = props;
   const inventory = readCxInventory(props.loadedEpisodes);
   const tracks: Array<{language: string; status: string; episodes_count?: number; airing_day?: string}> =
@@ -180,13 +189,8 @@ export function normalizeCxTitle(props: any, language?: string, related = true) 
     episodes_count: inventory.total ? inventory.offset + inventory.total - 1 : 0,
     studio: Array.isArray(anime.studios) ? anime.studios.map((studio: any) => studio.name).filter(Boolean).join(", ") : "",
     visite: anime.views,
-    related: related
-      ? Array.from(new Map<number, any>(
-          [...(props.relatedAnimes || []), ...(props.recommendedAnimes || [])]
-            .filter(entry => isPositiveId(entry?.id) && entry.id !== anime.id)
-            .map(entry => [entry.id, asRelated(entry)]),
-        ).values())
-      : [],
+    related: includeTitleCards ? normalizeTitleCards(props.relatedAnimes, anime.id) : [],
+    recommendations: includeTitleCards ? normalizeTitleCards(props.recommendedAnimes, anime.id) : [],
     dub: language ? language === "ita" : tracks.length > 0 && tracks.every(track => track.language === "ita"),
     preferredAudio: language,
     sourceEpisodeCount: inventory.total,

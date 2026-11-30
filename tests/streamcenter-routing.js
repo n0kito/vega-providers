@@ -174,6 +174,17 @@ const mirroredInfo = contentModule.wrapInfo(
     imdbId: "",
     type: "series",
     related: [{ title: "Related mirror", link: "https://mirror.example/anime/44" }],
+    recommendations: [{
+      title: "Suggested mirror",
+      link: "https://mirror.example/anime/45",
+      variants: [{
+        status: "dubbed",
+        statusKey: "Dubbed",
+        title: "Suggested mirror (ITA)",
+        link: "https://mirror.example/anime/45?audio=ita",
+        image: "",
+      }],
+    }],
     linkList: [],
   },
   "animeunity",
@@ -182,6 +193,16 @@ assert.deepStrictEqual(routing.resolveMetaRoute(mirroredInfo.related[0].link), {
   kind: "meta",
   source: "animeunity",
   data: { url: "https://mirror.example/anime/44" },
+});
+assert.deepStrictEqual(routing.resolveMetaRoute(mirroredInfo.recommendations[0].link), {
+  kind: "meta",
+  source: "animeunity",
+  data: { url: "https://mirror.example/anime/45" },
+});
+assert.deepStrictEqual(routing.resolveMetaRoute(mirroredInfo.recommendations[0].variants[0].link), {
+  kind: "meta",
+  source: "animeunity",
+  data: { url: "https://mirror.example/anime/45?audio=ita" },
 });
 const streamingUpcoming = streamingCatalogModule.catalog.find(
   (item) => item.filter.split("?")[0] === "browse/upcoming",

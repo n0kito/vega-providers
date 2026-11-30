@@ -219,6 +219,7 @@ export interface Info {
     dubStatusKey?: "Subbed" | "Dubbed" | "Subbed and dubbed";
     variants?: PostVariant[];
   }[];
+  recommendations?: Info["related"];
   linkList: Link[];
 }
 // getEpisodeLinks

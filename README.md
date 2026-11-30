@@ -528,6 +528,9 @@ and enrichment. The public title page supplies a fresh player URL.
 The calendar includes the site's release timestamps, SUB/ITA variants and
 airing status. If TMDB cannot return a season layout, verified episode counts
 keep the Pokémon Advanced and Jujutsu Kaisen mappings stable.
+Full CX metadata uses `related` for the site's related works and
+`recommendations` for its suggested titles. StreamCenter forwards both lists
+for AnimeUnity titles. Vega currently displays `related` in its Correlati tab.
 
 The provider uses two compact files in `catalogs/animeunity`. The first
 resolves video IDs already stored by older versions of Vega and matches

@@ -40,6 +40,16 @@ export const wrapPost = (post: Post, source: StreamCenterSource): Post => ({
   })),
 });
 
+const wrapTitleCards = (items: Info["related"], source: StreamCenterSource) =>
+  items?.map((item) => ({
+    ...item,
+    link: toWebMetaLink(item.link, source),
+    variants: item.variants?.map((variant) => ({
+      ...variant,
+      link: toWebMetaLink(variant.link, source),
+    })),
+  }));
+
 export const wrapInfo = (
   info: Info,
   source: StreamCenterSource
@@ -56,14 +66,10 @@ export const wrapInfo = (
 
   return {
     ...info,
-    related: info.related?.map((item) => ({
-      ...item,
-      link: toWebMetaLink(item.link, source),
-      variants: item.variants?.map((variant) => ({
-        ...variant,
-        link: toWebMetaLink(variant.link, source),
-      })),
-    })),
+    related: wrapTitleCards(info.related, source),
+    ...(source === "animeunity" && info.recommendations !== undefined
+      ? {recommendations: wrapTitleCards(info.recommendations, source)}
+      : {}),
     linkList: (info.linkList || []).map((group) => ({
       ...group,
       episodesLink: group.episodesLink

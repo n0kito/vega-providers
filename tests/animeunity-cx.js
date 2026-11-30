@@ -2,9 +2,11 @@ const assert = require("node:assert/strict");
 const cheerio = require("cheerio");
 
 const {getPosts} = require("../dist/animeunity/posts");
+const {getMeta} = require("../dist/animeunity/meta");
 const {getEpisodeInventory} = require("../dist/animeunity/episodes");
 const {getStream} = require("../dist/animeunity/stream");
 const {resolveAnimeUnityOrigin} = require("../dist/animeunity/sourceOrigin");
+const {getMeta: getStreamCenterMeta} = require("../dist/streamcenter/meta");
 
 const host = "https://animeunity.cx";
 const anime = {
@@ -18,6 +20,14 @@ const episode = {
   id: 1205, number: "1", seq_number_start: 1, seq_number_end: 1, is_filler: false,
   videos: [{id: 50573, language: "ita", runtime: 1477}, {id: 5987, language: "jpn", runtime: 1477}],
 };
+const film = {
+  id: 5308, slug: "one-piece-movie", title: "One Piece Movie", type: "movie",
+  images: {poster: "https://img.animeunity.cx/related.jpg"},
+};
+const similar = {
+  id: 4283, slug: "hells-paradise", title: "Hell's Paradise", type: "tv",
+  images: {poster: "https://img.animeunity.cx/similar.jpg"},
+};
 const schedule = (isDub, releaseTime, nextEpisodeNumber) => ({
   anime, isDub, releaseTime, nextEpisodeNumber, airingDay: "wednesday",
   isAired: false, airedEpisodes: [],
@@ -26,6 +36,7 @@ const schedule = (isDub, releaseTime, nextEpisodeNumber) => ({
 async function run() {
   const kv = new Map();
   const requests = [];
+  let relatedAnimes = [anime, film, film, null];
   const ctx = {
     getBaseUrl: async () => "https://www.animeunity.so",
     cheerio, commonHeaders: {},
@@ -52,6 +63,11 @@ async function run() {
         return {data: title("Anime", {
           anime, episode, video: episode.videos[0],
           loadedEpisodes: {episodes: [episode], total: 1, start: 1, offset: 1, tab_size: 120},
+          relatedAnimes,
+          recommendedAnimes: [
+            similar,
+            {...film, images: {poster: "https://img.animeunity.cx/recommended.jpg"}},
+          ],
           embedUrl: "https://vixcloud.cc/embed/1",
         }), request: {responseURL: host + "/anime/12-one-piece" + (isVideo ? "/50573" : "")}};
       }
@@ -76,6 +92,26 @@ async function run() {
   assert.equal(inventory.episodes[0].link, "50573");
   assert.deepEqual(inventory.episodes[0].animeunity.languages, ["ita", "jpn"]);
   assert.equal(inventory.episodes[0].animeunity.groupId, 1205);
+  const link = host + "/anime/12-title?audio=ita";
+  const info = await getMeta({link, providerContext: ctx});
+  assert.deepEqual(info.related.map(item => [item.link, item.image]), [
+    [host + "/anime/5308-one-piece-movie", film.images.poster],
+  ]);
+  assert.deepEqual(info.recommendations.map(item => [item.link, item.image]), [
+    [host + "/anime/4283-hells-paradise", similar.images.poster],
+    [host + "/anime/5308-one-piece-movie", "https://img.animeunity.cx/recommended.jpg"],
+  ]);
+  assert.match(info.linkList[0].episodesLink, /\|ita$/);
+  const streamCenter = await getStreamCenterMeta({link, providerContext: ctx});
+  assert.deepEqual(streamCenter.related, info.related);
+  assert.deepEqual(streamCenter.recommendations, info.recommendations);
+  const hero = await getMeta({link, providerContext: ctx, purpose: "hero"});
+  assert.deepEqual(hero.related, []);
+  assert.equal(hero.recommendations, undefined);
+  relatedAnimes = [];
+  const noRelated = await getMeta({link, providerContext: ctx});
+  assert.deepEqual(noRelated.related, []);
+  assert.deepEqual(noRelated.recommendations, info.recommendations);
   const streams = await getStream({link: "50573", type: "series", providerContext: ctx});
   assert.ok(streams.some(stream => stream.type === "m3u8"));
   assert.ok(!requests.some(url => url.includes("/info_api/") || url.includes("/embed-url/")));
