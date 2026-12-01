@@ -76,6 +76,15 @@ async function run() {
       throw new Error("Unexpected request: " + url);
     }},
   };
+  const redirected = {
+    ...ctx,
+    getBaseUrl: async () => host,
+    axios: {get: async url => {
+      assert.equal(url, host + "/");
+      return {data: title("Home", {latestEpisodes: {data: []}}), request: {responseURL: "https://animeunity.cv/"}};
+    }},
+  };
+  assert.equal(await resolveAnimeUnityOrigin(redirected), "https://animeunity.cv");
   assert.equal(await resolveAnimeUnityOrigin(ctx), host);
   assert.deepEqual(requests, ["https://www.animeunity.so/", "https://animeunity.co/", "https://animeunity.it/"]);
   const rows = await getPosts({filter: "calendar", page: 1, providerContext: ctx});

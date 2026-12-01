@@ -1,3 +1,5 @@
+import { loadAnimeCatalogWork } from "./downloadedCatalog";
+import { catalogEpisodeMapping, resolveCatalogMapping } from "./catalogMetadata";
 import { EpisodeInventory, EpisodeLink, ProviderContext } from "../types";
 import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
@@ -218,13 +220,14 @@ export const getEpisodes = async function ({
     if (!totalCount) return [];
     const anilistId = Number(info?.anilist_id) || undefined;
     const malId = Number(info?.mal_id) || undefined;
-    const mappingResolution = await resolveAnimeMappings({
+    const catalog = cx ? await loadAnimeCatalogWork(providerContext, Number(info.id)) : undefined;
+    const mappingResolution = await resolveCatalogMapping(catalog, false, () => resolveAnimeMappings({
       providerContext,
       anilistId,
       malId,
       isMovie: false,
       includeLegacyImdb: false,
-    });
+    }));
 
     const episodes: EpisodeLink[] = [];
     const seenEpisodeIds = new Set<string>();
@@ -266,21 +269,21 @@ export const getEpisodes = async function ({
           const recordEpisodeNumber = isRequestedRecord
             ? ++recordAlignedEpisodeIndex
             : undefined;
-          let mappedEpisode =
-            parsedEpisodeNumber != null
-              ? resolveAniBridgeEpisodeMappings(
-                  mappingResolution,
-                  parsedEpisodeNumber,
-                  preferredMapping?.provider === "tmdb_show"
-                    ? preferredMapping
-                    : undefined
-                )
-              : undefined;
+          const governedTmdb = catalog?.reviewed?.tmdb !== undefined || catalog?.externalMetadata !== undefined;
+          const preferredTmdb = preferredMapping?.provider === "tmdb_show" &&
+            (!governedTmdb || mappingResolution.targets.some(target =>
+              target.provider === "tmdb_show" && target.id === preferredMapping.id && target.scope === preferredMapping.scope))
+            ? preferredMapping : undefined;
+          let mappedEpisode = parsedEpisodeNumber != null
+            ? catalogEpisodeMapping(catalog, parsedEpisodeNumber,
+                resolveAniBridgeEpisodeMappings(mappingResolution, parsedEpisodeNumber, preferredTmdb), preferredTmdb)
+            : undefined;
           if (
             recordEpisodeNumber != null &&
-            preferredMapping?.provider === "tmdb_show"
+            !governedTmdb &&
+            preferredTmdb
           ) {
-            const preferredSeason = parseSeasonScope(preferredMapping.scope);
+            const preferredSeason = parseSeasonScope(preferredTmdb.scope);
             if (preferredSeason != null) {
               mappedEpisode = {
                 seasonNumber: preferredSeason,
@@ -290,8 +293,8 @@ export const getEpisodes = async function ({
                   ),
                   {
                     provider: "tmdb_show",
-                    id: preferredMapping.id,
-                    scope: preferredMapping.scope,
+                    id: preferredTmdb.id,
+                    scope: preferredTmdb.scope,
                     seasonNumber: preferredSeason,
                     episodeNumbers: [recordEpisodeNumber],
                   },
@@ -301,15 +304,16 @@ export const getEpisodes = async function ({
           } else if (
             mappedEpisode &&
             parsedEpisodeNumber != null &&
-            preferredMapping?.provider === "tmdb_show" &&
+            !governedTmdb &&
+            preferredTmdb &&
             !mappedEpisode.mappings.some(
               (mapping) =>
-                mapping.provider === preferredMapping.provider &&
-                mapping.id === preferredMapping.id &&
-                mapping.scope === preferredMapping.scope
+                mapping.provider === preferredTmdb.provider &&
+                mapping.id === preferredTmdb.id &&
+                mapping.scope === preferredTmdb.scope
             )
           ) {
-            const preferredSeason = parseSeasonScope(preferredMapping.scope);
+            const preferredSeason = parseSeasonScope(preferredTmdb.scope);
             if (preferredSeason != null) {
               mappedEpisode = {
                 seasonNumber: preferredSeason,
@@ -319,8 +323,8 @@ export const getEpisodes = async function ({
                   ),
                   {
                     provider: "tmdb_show",
-                    id: preferredMapping.id,
-                    scope: preferredMapping.scope,
+                    id: preferredTmdb.id,
+                    scope: preferredTmdb.scope,
                     seasonNumber: preferredSeason,
                     episodeNumbers: [parsedEpisodeNumber],
                   },
@@ -377,6 +381,7 @@ export const getEpisodes = async function ({
             episodeNumber: episode.episodeNumber,
             sourceEpisodeNumber: episode.sourceEpisodeNumber,
             sourceEpisodeEndNumber: episode.sourceEpisodeEndNumber,
+            ...(catalog ? {externalMappings: episode.externalMappings, seasonNumber: episode.seasonNumber} : {}),
             ...(episode.animeunity ? {animeunity: episode.animeunity} : {}),
           }
         : episode;

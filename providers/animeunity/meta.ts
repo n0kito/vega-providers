@@ -33,6 +33,9 @@ import { buildTmdbSeasonEpisodeLinks, getOfflineSeasonLayout } from "./seasonLin
 import { fetchAnimeUnityEpisodeRecords } from "./episodeRecords";
 import { resolveAnimeLogoFallback } from "./logoFallback";
 import { hasConflictingArtworkTargets, verifyArtworkTargets } from "./artworkTargetValidation";
+import { loadAnimeCatalogWork } from "./downloadedCatalog";
+import type { AnimeCatalogWork } from "./downloadedCatalog";
+import { catalogArtwork, resolveCatalogMapping } from "./catalogMetadata";
 
 async function readTitleInfo(
   baseHost: string, animeId: number, link: string, context: ProviderContext,
@@ -325,12 +328,18 @@ export const getMeta = async function ({
       animeFromHtml,
     );
     const providerIds = metaPayload.extra?.ids || {};
-    const mappingPromise = resolveAnimeMappings({
+    const catalog = isCxSource(baseHost) ? await loadAnimeCatalogWork(providerContext, animeId) : undefined;
+    const savedPoster = catalogArtwork(catalog, "poster");
+    const savedBackground = catalogArtwork(catalog, "background");
+    const savedLogo = catalogArtwork(catalog, "logo");
+    const tmdbFields = (["logo", "poster", "background"] as const)
+      .filter(field => field === "logo" ? !savedLogo : field === "poster" ? !savedPoster : !savedBackground);
+    const mappingPromise = resolveCatalogMapping(catalog, metaPayload.isMovie, () => resolveAnimeMappings({
       providerContext,
       anilistId: providerIds.anilistId,
       malId: providerIds.malId,
       isMovie: metaPayload.isMovie,
-    });
+    }), purpose === "full");
     const supplementalPromise = purpose === "hero"
       ? null
       : captureAsync(Promise.all([
@@ -353,36 +362,31 @@ export const getMeta = async function ({
       providerContext,
       purpose,
     }));
-    const artworkMapping = await verifyArtworkTargets({
+    const artworkMapping = tmdbFields.length ? await verifyArtworkTargets({
       providerContext,
       mappingResolution,
       isMovie: metaPayload.isMovie,
       titles: [info?.title_eng, info?.title, info?.title_it,
         animeFromHtml?.title_eng, animeFromHtml?.title, metaPayload.title],
-    });
+    }) : mappingResolution;
     const providerArtwork = {
       poster: metaPayload.poster,
       background: metaPayload.background,
       logo: info.images?.logo || undefined,
     };
-    const tmdbFields: Array<"logo" | "poster" | "background"> = [
-      "logo",
-      "poster",
-      "background",
-    ];
-    const tmdbMetadata = await resolveAnimeTmdbMetadata({
+    const tmdbMetadata = tmdbFields.length ? await resolveAnimeTmdbMetadata({
       providerContext,
       mappingResolution: artworkMapping,
       isMovie: metaPayload.isMovie,
       fields: tmdbFields,
-    });
+    }) : null;
 
     let aniZipArtwork: AnimeUnityArtwork = {};
     let imdbId = mappingResolution.imdbId || "";
     const needsCinemeta =
-      !tmdbMetadata?.logo ||
-      !(tmdbMetadata?.poster || providerArtwork.poster) ||
-      !tmdbMetadata?.background;
+      !(savedLogo || tmdbMetadata?.logo) ||
+      !(savedPoster || tmdbMetadata?.poster || providerArtwork.poster) ||
+      !(savedBackground || tmdbMetadata?.background);
     if (needsCinemeta && !imdbId) {
       aniZipArtwork = await resolveAniZipArtwork({
         providerContext,
@@ -404,9 +408,9 @@ export const getMeta = async function ({
       metaPayload.isMovie,
     );
     const tvdbFields: Array<"logo" | "poster" | "background"> = [];
-    if (!tmdbMetadata?.poster) tvdbFields.push("poster");
-    if (!(tmdbMetadata?.logo || cinemetaMetadata.logo)) tvdbFields.push("logo");
-    if (!(tmdbMetadata?.background || cinemetaMetadata.background)) {
+    if (!(savedPoster || tmdbMetadata?.poster)) tvdbFields.push("poster");
+    if (!(savedLogo || tmdbMetadata?.logo || cinemetaMetadata.logo)) tvdbFields.push("logo");
+    if (!(savedBackground || tmdbMetadata?.background || cinemetaMetadata.background)) {
       tvdbFields.push("background");
     }
     const tvdbMetadata =
@@ -420,14 +424,16 @@ export const getMeta = async function ({
           })
         : null;
     const needsAniZip =
-      !(tmdbMetadata?.logo || cinemetaMetadata.logo || tvdbMetadata?.logo) ||
+      !(savedLogo || tmdbMetadata?.logo || cinemetaMetadata.logo || tvdbMetadata?.logo) ||
       !(
+        savedPoster ||
         tmdbMetadata?.poster ||
         tvdbMetadata?.poster ||
         providerArtwork.poster ||
         cinemetaMetadata.poster
       ) ||
       !(
+        savedBackground ||
         tmdbMetadata?.background ||
         cinemetaMetadata.background ||
         tvdbMetadata?.background
@@ -469,14 +475,21 @@ export const getMeta = async function ({
         aniZip: aniZipArtwork,
       });
 
+    const poster = savedPoster?.url || artwork.poster;
+    const logo = savedLogo?.url || artwork.logo;
+    const background = savedBackground?.url || artwork.background;
+    if (savedPoster) artworkSources.poster = savedPoster.source;
+    if (savedBackground) artworkSources.background = savedBackground.source;
+    if (savedLogo) artworkSources.logo = savedLogo.source;
+
     return {
       titleKey,
       title,
       synopsis: metaPayload.synopsis,
-      image: artwork.background || artwork.poster,
-      poster: artwork.poster || undefined,
-      logo: artwork.logo || undefined,
-      background: artwork.background || undefined,
+      image: background || poster,
+      poster: poster || undefined,
+      logo: logo || undefined,
+      background: background || undefined,
       trailers: trailer ? [trailer] : undefined,
       imdbId,
       type: metaPayload.isMovie ? "movie" : "series",
@@ -529,21 +542,39 @@ export const getMeta = async function ({
   }
 };
 
-export const getArtwork = async function ({
-  link,
-  fields = ["poster"],
-  failedUrls = [],
-  hints,
-  imageSize = "original",
-  providerContext,
-}: {
+type ArtworkRequest = {
   link: string;
   fields?: Array<"logo" | "poster" | "background">;
   failedUrls?: string[];
   hints?: { anilistId?: number; malId?: number; isMovie?: boolean };
   imageSize?: "original" | "w300" | "w780";
   providerContext: ProviderContext;
-}): Promise<{
+};
+
+export const getArtwork = async (request: ArtworkRequest) => {
+  const {link, fields = ["poster"], providerContext, failedUrls = []} = request;
+  const animeId = extractAnimeId(link);
+  const catalog = animeId && /^https:\/\/(?:www\.)?animeunity\.cv\//i.test(link)
+    ? await loadAnimeCatalogWork(providerContext, animeId) : undefined;
+  if (!catalog) return getLiveArtwork(request);
+  const saved = Object.fromEntries(fields.flatMap(field => {
+    const value = catalogArtwork(catalog, field, failedUrls, request.imageSize);
+    return value ? [[field, value.url]] : [];
+  }));
+  const missing = fields.filter(field => !saved[field]);
+  if (!missing.length) return {...saved, resolved: true};
+  const live = await getLiveArtwork({...request, fields: missing}, catalog);
+  return {...live, ...saved, resolved: live.resolved || Object.keys(saved).length > 0};
+};
+
+const getLiveArtwork = async function ({
+  link,
+  fields = ["poster"],
+  failedUrls = [],
+  hints,
+  imageSize = "original",
+  providerContext,
+}: ArtworkRequest, catalog?: AnimeCatalogWork): Promise<{
   logo?: string;
   poster?: string;
   background?: string;
@@ -567,13 +598,13 @@ export const getArtwork = async function ({
         null,
       ).isMovie;
     }
-    const mappingResolution = await resolveAnimeMappings({
+    const mappingResolution = await resolveCatalogMapping(catalog, inferredIsMovie === true, () => resolveAnimeMappings({
       providerContext,
       anilistId: hintedAnilistId || Number(info?.anilist_id) || undefined,
       malId: hintedMalId || Number(info?.mal_id) || undefined,
       isMovie: inferredIsMovie === true,
       includeLegacyImdb: false,
-    });
+    }));
     const isMovie =
       typeof inferredIsMovie === "boolean"
         ? inferredIsMovie

@@ -1,0 +1,12 @@
+{
+  "format": "vega-unified-anime-json-v1",
+  "schemaVersion": 1,
+  "revision": "9f08438b23ce7712ee7134b1db7a5217435f847863afd7142e06ebfb77fcae94",
+  "snapshot": {
+    "url": "https://github.com/n0kito/vega-providers/releases/download/streamingunity-catalog-421fe5abae0e/anime-catalog.json.zst",
+    "compression": "zstd",
+    "bytes": 2534689,
+    "sha256": "0a5cc4ae3a6d52a6725539a3858c347bba20d0dc14f7e520d39d49e9e4da873f",
+    "uncompressedBytes": 23948829
+  }
+}

@@ -2,13 +2,13 @@ import { ProviderContext } from "../types";
 import { getProviderRuntimeCache } from "./mappings/runtimeCache";
 import { DEFAULT_BASE_HOST, DEFAULT_HEADERS, TIMEOUTS } from "./config";
 
-const aliases = ["https://animeunity.co", "https://animeunity.it", "https://animeunity.cx"];
-const knownHost = /^(?:www\.)?animeunity\.(?:co|it|so|cx)$/i;
+const aliases = ["https://animeunity.co", "https://animeunity.it", "https://animeunity.cx", "https://animeunity.cv"];
+const knownHost = /^(?:www\.)?animeunity\.(?:co|it|so|cx|cv)$/i;
 const cacheKey = "animeunity:verified-origin";
 const ttl = 60 * 60 * 1000;
 
 export function isCxSource(origin: string): boolean {
-  return new URL(origin).hostname === "animeunity.cx";
+  return /^(?:www\.)?animeunity\.(?:cv|cx)$/i.test(new URL(origin).hostname);
 }
 
 export function readInertia(html: unknown, context: ProviderContext) {
@@ -54,9 +54,9 @@ async function findOrigin(configured: string, context: ProviderContext): Promise
 export async function resolveAnimeUnityOrigin(context: ProviderContext): Promise<string> {
   const reported = httpsOrigin(await context.getBaseUrl("animeunity").catch(() => ""));
   const host = reported ? new URL(reported).hostname : "";
-  const configured = /(?:^|\.)animeunity\.(?:co|it|so|cx)$/i.test(host) && !knownHost.test(host)
+  const configured = /(?:^|\.)animeunity\.(?:co|it|so|cx|cv)$/i.test(host) && !knownHost.test(host)
     ? "" : reported;
-  if (configured && (!knownHost.test(new URL(configured).hostname) || isCxSource(configured))) {
+  if (configured && (!knownHost.test(host) || /^(?:www\.)?animeunity\.cv$/i.test(host))) {
     return configured;
   }
   const cache = getProviderRuntimeCache(context);
