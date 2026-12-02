@@ -266,6 +266,11 @@ export interface EpisodeInventory {
   complete: true;
 }
 
+export interface SeriesEpisodeInventory {
+  complete: true;
+  seasons: Array<{url: string; episodes: EpisodeLink[]}>;
+}
+
 export interface ContentInventory {
   complete: true;
   status?: string;

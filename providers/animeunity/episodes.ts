@@ -1,9 +1,9 @@
 import { loadAnimeCatalogWork } from "./downloadedCatalog";
 import { catalogEpisodeMapping, resolveCatalogMapping } from "./catalogMetadata";
-import { EpisodeInventory, EpisodeLink, ProviderContext } from "../types";
+import { EpisodeInventory, EpisodeLink, ProviderContext, SeriesEpisodeInventory } from "../types";
 import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
-import { getCxEpisodeRange } from "./cxEpisodes";
+import { getCxEpisodeRange, getCxEpisodeRanges } from "./cxEpisodes";
 import {
   buildEpisodeFetchRanges,
   parseEpisodeRangeRequest,
@@ -100,6 +100,44 @@ function parseEpisodeNumber(value: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+const cxInventoryEpisodes = (rows: Awaited<ReturnType<typeof getCxEpisodeRange>>["rows"]): EpisodeLink[] =>
+  rows.map(row => ({
+    link: row.link,
+    title: `Episode ${row.number}`,
+    titleKey: "Episode {{number}}",
+    titleParams: {number: row.number},
+    episodeNumber: row.sourceStart,
+    sourceEpisodeNumber: row.sourceStart,
+    sourceEpisodeEndNumber: row.sourceEnd > row.sourceStart ? row.sourceEnd : undefined,
+    animeunity: row.metadata,
+  }));
+
+export const getSeriesEpisodeInventory = async ({
+  urls, providerContext,
+}: {
+  urls: string[];
+  providerContext: ProviderContext;
+}): Promise<SeriesEpisodeInventory | undefined> => {
+  if (!Array.isArray(urls) || urls.length < 2) return;
+  const first = parseEpisodeRangeRequest(urls[0]);
+  if (!first) return;
+  const requests = [];
+  for (const url of urls) {
+    const request = parseEpisodeRangeRequest(url);
+    if (!request || request.end === undefined ||
+        request.animeId !== first.animeId || request.language !== first.language) return;
+    requests.push({...request, end: request.end});
+  }
+  const baseHost = await resolveAnimeUnityOrigin(providerContext);
+  if (!isCxSource(baseHost)) return;
+  const rows = await getCxEpisodeRanges(baseHost, requests, providerContext);
+  if (rows.some(season => !season.length)) return;
+  return {
+    complete: true,
+    seasons: urls.map((url, index) => ({url, episodes: cxInventoryEpisodes(rows[index])})),
+  };
+};
+
 /** A complete provider-only inventory; no TMDB, TVDB or AniZip requests. */
 export const getEpisodeInventory = async ({
   url,
@@ -117,16 +155,7 @@ export const getEpisodeInventory = async ({
     const {rows} = await getCxEpisodeRange(baseHost, request, providerContext);
     return {
       complete: true,
-      episodes: rows.map(row => ({
-        link: row.link,
-        title: `Episode ${row.number}`,
-        titleKey: "Episode {{number}}",
-        titleParams: {number: row.number},
-        episodeNumber: row.sourceStart,
-        sourceEpisodeNumber: row.sourceStart,
-        sourceEpisodeEndNumber: row.sourceEnd > row.sourceStart ? row.sourceEnd : undefined,
-        animeunity: row.metadata,
-      })),
+      episodes: cxInventoryEpisodes(rows),
     };
   }
   const headers = { ...DEFAULT_HEADERS, Referer: `${baseHost}/` };

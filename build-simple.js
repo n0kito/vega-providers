@@ -275,7 +275,7 @@ class ProviderBuilder {
         }
         try {
           // Vega declares __awaiter in the scope that loads the provider.
-          const isolateHelpers = provider === "altadefinizionez";
+          const isolateHelpers = provider === "altadefinizionez" || provider === "animeunity";
           await esbuild.build({
             entryPoints: [srcFile],
             outfile: srcFile,

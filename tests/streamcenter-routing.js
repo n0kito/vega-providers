@@ -9,9 +9,9 @@ const routing = require("../dist/streamcenter/routing.js");
 const animeWorld = require("../dist/streamcenter/animeFallback/animeWorld.js");
 const animeSaturn = require("../dist/streamcenter/animeFallback/animeSaturn.js");
 
-const executeLikeVega = (name) => {
+const executeLikeVega = (name, provider = "streamcenter") => {
   const moduleCode = fs.readFileSync(
-    `dist/streamcenter/${name}.js`,
+    `dist/${provider}/${name}.js`,
     "utf8",
   );
   const context = { exports: {}, console, Promise, Object, __awaiter: () => {} };
@@ -31,7 +31,7 @@ const expectedExports = {
   catalog: ["catalog", "genres", "archiveFilters"],
   posts: ["getPosts", "getSearchPosts"],
   meta: ["getMeta", "getArtwork"],
-  episodes: ["getEpisodes"],
+  episodes: ["getEpisodes", "getSeriesEpisodeInventory"],
   stream: ["getStream"],
 };
 Object.entries(expectedExports).forEach(([moduleName, names]) => {
@@ -40,6 +40,8 @@ Object.entries(expectedExports).forEach(([moduleName, names]) => {
     assert(name in moduleExports, `${moduleName}.${name} must load in Vega`);
   });
 });
+assert.equal(typeof executeLikeVega("episodes", "animeunity").getSeriesEpisodeInventory, "function");
+assert.equal(typeof executeLikeVega("meta", "animeunity").getMeta, "function");
 
 const route = routing.encodeRoute("meta", "animeunity", {
   url: "https://example.test/anime/42",

@@ -3,11 +3,14 @@ const cheerio = require("cheerio");
 
 const {getPosts} = require("../dist/animeunity/posts");
 const {getMeta, getArtwork} = require("../dist/animeunity/meta");
-const {getEpisodeInventory} = require("../dist/animeunity/episodes");
+const {getEpisodeInventory, getSeriesEpisodeInventory} = require("../dist/animeunity/episodes");
 const {getStream} = require("../dist/animeunity/stream");
 const {resolveAnimeUnityOrigin} = require("../dist/animeunity/sourceOrigin");
 const {getMeta: getStreamCenterMeta} = require("../dist/streamcenter/meta");
-const {getEpisodeInventory: getStreamCenterInventory} = require("../dist/streamcenter/episodes");
+const {
+  getEpisodeInventory: getStreamCenterInventory,
+  getSeriesEpisodeInventory: getStreamCenterSeriesInventory,
+} = require("../dist/streamcenter/episodes");
 const {getStream: getStreamCenterStream} = require("../dist/streamcenter/stream");
 const {encodeRoute} = require("../dist/streamcenter/routing");
 
@@ -189,5 +192,64 @@ async function run() {
   assert.ok(!requests.some(url => url.endsWith("/cx-playback.json")));
 }
 
-run().then(() => console.log("AnimeUnity CX migration: OK"))
+async function testSeriesInventory() {
+  const rows = [
+    episode,
+    {...episode, id: 1206, number: "2", seq_number_start: 2, seq_number_end: 2},
+    {...episode, id: 1207, number: "3-4", seq_number_start: 3, seq_number_end: 4},
+    {...episode, id: 1208, number: "5", seq_number_start: 5, seq_number_end: 5},
+  ];
+  const calls = [];
+  const inventory = start => ({
+    episodes: rows.filter(row => row.seq_number_end >= start),
+    total: 5, start, offset: 1, tab_size: 120,
+  });
+  const providerContext = {
+    cheerio, animeUnityUnifiedEpisodes: true,
+    getBaseUrl: async () => "https://animeunity.cv",
+    axios: {get: async url => {
+      const request = new URL(url);
+      calls.push(request.pathname);
+      if (request.pathname === "/anime/12-title") {
+        return {data: title("Anime", {anime, loadedEpisodes: inventory(1)})};
+      }
+      if (request.pathname === "/api/anime/12/episodes") {
+        return {data: inventory(Number(request.searchParams.get("start")))};
+      }
+      throw new Error("Unexpected request: " + request.pathname);
+    }},
+  };
+  const urls = ["12|4|5", "12|1|1", "12|3|3"];
+  const expected = await Promise.all(urls.map(async url => ({
+    url, episodes: (await getEpisodeInventory({url, providerContext})).episodes,
+  })));
+  calls.length = 0;
+  assert.deepEqual(await getSeriesEpisodeInventory({urls, providerContext}), {
+    complete: true, seasons: expected,
+  });
+  assert.deepEqual(calls, ["/anime/12-title"]);
+  assert.deepEqual(expected.map(season => season.episodes.map(item => item.sourceEpisodeNumber)), [
+    [3, 5], [1], [3],
+  ]);
+  const wrappedUrls = urls.map(url => encodeRoute("episodes", "animeunity", {
+    url, title: "Series fixture", dubbed: true, anilistId: 12,
+  }));
+  const wrappedExpected = await Promise.all(wrappedUrls.map(async url => ({
+    url, episodes: (await getStreamCenterInventory({url, providerContext})).episodes,
+  })));
+  assert.deepEqual(await getStreamCenterSeriesInventory({urls: wrappedUrls, providerContext}), {
+    complete: true, seasons: wrappedExpected,
+  });
+  assert.equal(await getStreamCenterSeriesInventory({
+    urls: [wrappedUrls[0], encodeRoute("episodes", "streamingunity", {url: "https://example.test/season-1"})],
+    providerContext,
+  }), undefined);
+  assert.equal(await getSeriesEpisodeInventory({urls: ["12|1|1", "12|2|2|||ita"], providerContext}), undefined);
+  assert.equal(await getSeriesEpisodeInventory({urls: ["12|1|1", "12|99|99"], providerContext}), undefined);
+  assert.equal(await getSeriesEpisodeInventory({
+    urls, providerContext: {...providerContext, getBaseUrl: async () => "https://legacy.example"},
+  }), undefined);
+}
+
+run().then(testSeriesInventory).then(() => console.log("AnimeUnity CX migration: OK"))
   .catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,7 +1,8 @@
-import { EpisodeInventory, EpisodeLink, ProviderContext } from "../types";
+import { EpisodeInventory, EpisodeLink, ProviderContext, SeriesEpisodeInventory } from "../types";
 import {
   getEpisodeInventory as getAnimeEpisodeInventory,
   getEpisodes as getAnimeEpisodes,
+  getSeriesEpisodeInventory as getAnimeSeriesEpisodeInventory,
 } from "../animeunity/episodes";
 import {
   getEpisodeInventory as getStreamingEpisodeInventory,
@@ -66,6 +67,33 @@ export const getEpisodeInventory = ({
             }),
     })),
   }));
+};
+
+export const getSeriesEpisodeInventory = ({
+  urls, providerContext,
+}: {
+  urls: string[];
+  providerContext: ProviderContext;
+}): Promise<SeriesEpisodeInventory | undefined> => {
+  if (!Array.isArray(urls) || urls.length < 2) return Promise.resolve(undefined);
+  const routes = new Map<string, EpisodesRouteData>();
+  for (const url of urls) {
+    const route = decodeRoute<EpisodesRouteData>(url, "episodes");
+    if (route?.source !== "animeunity" || !route.data?.url) return Promise.resolve(undefined);
+    routes.set(url, route.data);
+  }
+  const sourceUrls = [...new Set([...routes.values()].map(route => route.url))];
+  return getAnimeSeriesEpisodeInventory({urls: sourceUrls, providerContext}).then(inventory => {
+    if (!inventory) return;
+    const byUrl = new Map(inventory.seasons.map(season => [season.url, season.episodes]));
+    const seasons: SeriesEpisodeInventory["seasons"] = [];
+    for (const [url, route] of routes) {
+      const episodes = byUrl.get(route.url);
+      if (!episodes) return;
+      seasons.push({url, episodes: episodes.map(episode => wrapAnimeEpisode(episode, route))});
+    }
+    return {complete: true, seasons};
+  });
 };
 
 export const getEpisodes = function ({
