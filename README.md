@@ -541,6 +541,12 @@ Full CX metadata uses `related` for the site's related works and
 `recommendations` for its suggested titles. StreamCenter forwards both lists
 for AnimeUnity titles. Vega currently displays `related` in its Correlati tab.
 
+Vega clients that advertise `animeUnityUnifiedEpisodes` receive one episode
+row per CX episode group. The row carries the site's audio language codes.
+The provider resolves each edition against its public video page when Vega
+requests servers, and uses the returned language to label AnimeUnity sources.
+Clients without this capability still receive the per-language episode lists.
+
 The provider uses two compact files in `catalogs/animeunity`. The first
 resolves video IDs already stored by older versions of Vega and matches
 retired title IDs by shared video IDs. It also fills in the AniList and MAL

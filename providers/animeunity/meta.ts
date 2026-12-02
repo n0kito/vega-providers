@@ -48,9 +48,10 @@ async function readTitleInfo(
   }
   const slug = cxSlugFromLink(link);
   const props = await getCxTitle(baseHost, animeId, context, slug);
-  const language = cxLanguageFromLink(link) ||
+  const unified = context.animeUnityUnifiedEpisodes === true;
+  const language = unified ? undefined : cxLanguageFromLink(link) ||
     (props.anime.id !== animeId ? await resolveCxLegacyAudio(context, animeId) : undefined);
-  return normalizeCxTitle(props, language);
+  return normalizeCxTitle(props, language, true, unified);
 }
 
 /** Cheap status/count check that deliberately skips external metadata lookups. */
@@ -309,6 +310,7 @@ export const getMeta = async function ({
 
     const info = await readTitleInfo(baseHost, requestedId, link, providerContext) || {};
     const animeId: number = isCxSource(baseHost) ? info.id : requestedId;
+    const unifiedEpisodes = isCxSource(baseHost) && providerContext.animeUnityUnifiedEpisodes === true;
     let animeFromHtml: any = null;
     if (purpose !== "hero" && !isCxSource(baseHost)) {
       try {
@@ -510,6 +512,7 @@ export const getMeta = async function ({
         mappings: aniBridgeExtra.mappings,
         artworkSources,
         ...(isCxSource(baseHost) ? {animeunity: {
+          ...(unifiedEpisodes ? {unifiedEpisodes: true} : {}),
           japaneseTitle: info.title_ja || undefined,
           italianTitle: info.title_it || undefined,
           nextEpisode: info.next_episode_number ?? undefined,
@@ -523,9 +526,9 @@ export const getMeta = async function ({
       related,
       ...(recommendations !== undefined ? {recommendations} : {}),
       linkList: seasonLinksResult.value.map(group => {
-        if (!group.episodesLink || !info.preferredAudio) return group;
+        if (!group.episodesLink || (!unifiedEpisodes && !info.preferredAudio)) return group;
         const parts = group.episodesLink.split("|");
-        parts[5] = info.preferredAudio;
+        parts[5] = unifiedEpisodes ? "unified" : info.preferredAudio;
         return {...group, episodesLink: parts.map(part => part ?? "").join("|")};
       }),
     };

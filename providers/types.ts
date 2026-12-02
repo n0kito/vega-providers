@@ -65,6 +65,7 @@ export type TextTracks = {
 // getStream
 export interface Stream {
   server: string;
+  audioLanguage?: string;
   link: string;
   type: string;
   quality?: "360" | "480" | "720" | "1080" | "2160";
@@ -150,6 +151,7 @@ export interface Info {
       userVotes?: number;
     };
     animeunity?: {
+      unifiedEpisodes?: boolean;
       japaneseTitle?: string;
       italianTitle?: string;
       nextEpisode?: string | number;
@@ -235,6 +237,7 @@ export interface Info {
 export interface EpisodeLink {
   animeunity?: {
     groupId: number;
+    unified?: boolean;
     language: string;
     languages: string[];
     filler?: boolean;
@@ -597,6 +600,7 @@ export interface ProviderKvStore {
 }
 
 export type ProviderContext = {
+  animeUnityUnifiedEpisodes?: boolean;
   Crypto?: {
     digest?: (algorithm: "SHA-256", data: Uint8Array) => Promise<ArrayBuffer>;
     digestStringAsync?: (algorithm: "SHA-256", data: string) => Promise<string>;

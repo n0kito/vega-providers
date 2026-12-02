@@ -9,7 +9,7 @@ import {
 import { STREAM_HEADERS, TIMEOUTS } from "./config";
 import { deduplicateStreams } from "../streamDedup";
 import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
-import { getCxTitle, isPositiveId } from "./cxSource";
+import { getCxEpisodes, getCxTitle, isPositiveId, parseCxEpisodeLink, readCxInventory, selectCxVideo } from "./cxSource";
 import { resolveCxVideoTitle } from "./cxCompatibility";
 import { ItalianPlaybackTitle, mappedItalianEpisode } from "../utils/italianPlayback";
 import { withHttpPlayback } from "../utils/italianPlayback/highQuality";
@@ -24,6 +24,16 @@ type AnimeSubtitleIdentity = {
   episodeNumber?: number;
   videoTitle?: Parameters<typeof resolveAnimeGG>[0];
 };
+
+type PlaybackRequest = {
+  link: string;
+  type: string;
+  signal: AbortSignal;
+  providerContext: ProviderContext;
+  includeItalianSubtitles?: boolean;
+};
+
+type EpisodeEdition = {animeId: number; groupId: number; videoId: number; language: string};
 
 async function resolveAnimeSubtitleTitle(
   anime: AnimeSubtitleIdentity,
@@ -45,12 +55,10 @@ const getPrimaryStreams = async function ({
   signal,
   providerContext,
   identifyAnime,
-}: {
-  link: string;
-  type: string;
-  signal: AbortSignal;
-  providerContext: ProviderContext;
+  edition,
+}: PlaybackRequest & {
   identifyAnime?: (anime: AnimeSubtitleIdentity) => void;
+  edition?: EpisodeEdition;
 }): Promise<Stream[]> {
   try {
     const { axios } = providerContext;
@@ -63,13 +71,14 @@ const getPrimaryStreams = async function ({
     let referer = `${baseHost}/embed-url/${link}`;
     let embedCandidate: string;
     if (isCxSource(baseHost)) {
-      const videoId = /^\d+$/.test(link) ? Number(link) : 0;
+      const videoId = edition?.videoId ?? (/^\d+$/.test(link) ? Number(link) : 0);
       if (!isPositiveId(videoId)) return [];
-      const animeId = await resolveCxVideoTitle(providerContext, videoId, signal);
+      const animeId = edition?.animeId ?? await resolveCxVideoTitle(providerContext, videoId, signal);
       if (!animeId) return [];
       const props = await getCxTitle(baseHost, animeId, providerContext, "", videoId, signal);
-      if (props.video?.is_hidden) return [];
       const episode = props.episode;
+      if (edition ? props.anime.id !== animeId || episode?.id !== edition.groupId || props.video?.language !== edition.language
+        : props.video?.is_hidden) return [];
       const singleEpisode = isPositiveId(episode?.seq_number_start) &&
         episode.seq_number_start === episode.seq_number_end;
       identifyAnime?.({
@@ -175,13 +184,51 @@ const getPrimaryStreams = async function ({
   }
 };
 
-export const getStream = async function (args: {
-  link: string;
-  type: string;
-  signal: AbortSignal;
-  providerContext: ProviderContext;
-  includeItalianSubtitles?: boolean;
-}): Promise<Stream[]> {
+async function getEpisodeEditions(args: PlaybackRequest, route: NonNullable<ReturnType<typeof parseCxEpisodeLink>>) {
+  const {providerContext, signal} = args;
+  if (signal?.aborted || providerContext.animeUnityUnifiedEpisodes !== true) return [];
+  const origin = await resolveAnimeUnityOrigin(providerContext);
+  if (!isCxSource(origin)) return [];
+  const props = await getCxTitle(origin, route.animeId, providerContext, "", undefined, signal);
+  if (props.anime.id !== route.animeId) return [];
+  const inventory = readCxInventory(props.loadedEpisodes);
+  const group = inventory.episodes.find(episode => episode.id === route.groupId) ||
+    (await getCxEpisodes(origin, route.animeId, inventory, providerContext, route.start, route.start + 1, signal))
+      .find(episode => episode.id === route.groupId);
+  if (!group || signal?.aborted) return [];
+
+  const preferred = selectCxVideo(group, undefined, true);
+  const videos = preferred ? [preferred, ...group.videos.filter(video => video.id !== preferred.id)] : group.videos;
+  const results = await Promise.all(videos.map(async video => {
+    let anime: AnimeSubtitleIdentity | undefined;
+    const streams = await getPrimaryStreams({
+      ...args,
+      edition: {animeId: route.animeId, groupId: group.id, videoId: video.id, language: video.language},
+      identifyAnime: value => {anime = value;},
+    });
+    return {anime, streams: streams.map(stream => ({
+      ...stream, audioLanguage: video.language, server: `${stream.server} (${video.language.toUpperCase()})`,
+    }))};
+  }));
+  const anime = results.find(result => result.anime)?.anime;
+  const primary = deduplicateStreams(results.flatMap(result => result.streams));
+  if (signal?.aborted) return primary;
+  return completeStreams(args, primary, anime,
+    anime?.videoTitle && resolveAnimeGG(anime.videoTitle, providerContext, signal));
+}
+
+async function completeStreams(args: PlaybackRequest, primary: Stream[], anime?: AnimeSubtitleIdentity, animeGG?: Promise<Stream | undefined>) {
+  const subtitleTitle = anime && args.includeItalianSubtitles !== false
+    ? resolveAnimeSubtitleTitle(anime, args.providerContext).catch(() => undefined)
+    : undefined;
+  const [extra, title] = await Promise.all([animeGG, subtitleTitle]);
+  const streams = extra && !args.signal?.aborted ? deduplicateStreams([...primary, extra]) : primary;
+  return withHttpPlayback(streams, title, args.providerContext, args.signal, true);
+}
+
+export const getStream = async function (args: PlaybackRequest): Promise<Stream[]> {
+  const route = parseCxEpisodeLink(args.link);
+  if (route) return getEpisodeEditions(args, route).catch(() => []);
   let anime: AnimeSubtitleIdentity | undefined;
   let animeGG: Promise<Stream | undefined> | undefined;
   const primary = await getPrimaryStreams({
@@ -194,10 +241,5 @@ export const getStream = async function (args: {
     },
   });
   if (args.signal?.aborted) return primary;
-  const subtitleTitle = anime && args.includeItalianSubtitles !== false
-    ? resolveAnimeSubtitleTitle(anime, args.providerContext).catch(() => undefined)
-    : undefined;
-  const [extra, title] = await Promise.all([animeGG, subtitleTitle]);
-  const streams = extra && !args.signal?.aborted ? deduplicateStreams([...primary, extra]) : primary;
-  return withHttpPlayback(streams, title, args.providerContext, args.signal, true);
+  return completeStreams(args, primary, anime, animeGG);
 };

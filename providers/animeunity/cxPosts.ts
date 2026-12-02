@@ -194,6 +194,10 @@ export async function getCxPosts(
   if (signal?.aborted) return [];
 
   return posts.map((post, index) => {
+    if (context.animeUnityUnifiedEpisodes === true) {
+      // Calendar and latest rows still describe the audio that was released.
+      post = {...post, link: post.link.split("?", 1)[0], variants: undefined};
+    }
     const image = posters.get(ids[index]);
     if (!image) return post;
     return {

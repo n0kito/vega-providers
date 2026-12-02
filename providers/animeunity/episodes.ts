@@ -118,7 +118,7 @@ export const getEpisodeInventory = async ({
     return {
       complete: true,
       episodes: rows.map(row => ({
-        link: String(row.id),
+        link: row.link,
         title: `Episode ${row.number}`,
         titleKey: "Episode {{number}}",
         titleParams: {number: row.number},
@@ -256,7 +256,7 @@ export const getEpisodes = async function ({
             : parseAnimeUnityEpisodeSpan(number);
           const id = episode?.id;
           if (!id) return;
-          const link = String(id);
+          const link = cx ? episode.link : String(id);
           if (seenEpisodeIds.has(link)) return;
           seenEpisodeIds.add(link);
           const hasNumber = !!number;

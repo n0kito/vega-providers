@@ -94,6 +94,18 @@ export function cxLanguageFromLink(link: string): string | undefined {
   return language?.toLowerCase();
 }
 
+export const cxEpisodeLink = (animeId: number, episode: CxEpisode): string =>
+  `animeunity:episode:${animeId}:${episode.id}:${Math.floor(episode.seq_number_start)}`;
+
+export function parseCxEpisodeLink(link: string) {
+  const match = /^animeunity:episode:([1-9]\d*):([1-9]\d*):(\d+)$/.exec(link);
+  if (!match) return;
+  const [animeId, groupId, start] = match.slice(1).map(Number);
+  if (isPositiveId(animeId) && isPositiveId(groupId) && Number.isSafeInteger(start)) {
+    return {animeId, groupId, start};
+  }
+}
+
 export function readCxInventory(raw: any): CxInventory {
   if (!Array.isArray(raw?.episodes) ||
       [raw.start, raw.offset, raw.total].some(n => !Number.isSafeInteger(n) || n < 0) ||
@@ -113,8 +125,8 @@ export function readCxInventory(raw: any): CxInventory {
 }
 
 /** Keep playback language distinct from the stable episode group. */
-export function selectCxVideo(episode: CxEpisode, language?: string): CxVideo | undefined {
-  const available = episode.videos.filter(video => !video.is_hidden);
+export function selectCxVideo(episode: CxEpisode, language?: string, includeListedEditions = false): CxVideo | undefined {
+  const available = includeListedEditions ? episode.videos : episode.videos.filter(video => !video.is_hidden);
   return language
     ? available.find(video => video.language === language)
     : available.find(video => video.language === "jpn") ||
@@ -128,6 +140,7 @@ export async function getCxEpisodes(
   context: ProviderContext,
   start: number,
   end: number,
+  signal?: AbortSignal,
 ) {
   if (!initial.total) return [];
   const begin = Math.max(initial.offset, start);
@@ -137,7 +150,7 @@ export async function getCxEpisodes(
   const advance = Math.max(1, initial.tab_size - 12);
   for (let cursor = begin; cursor <= last; cursor += advance) {
     const page = cursor === initial.start ? initial : readCxInventory(
-      await getCxJson(origin, "/api/anime/" + animeId + "/episodes?start=" + cursor, context),
+      await getCxJson(origin, "/api/anime/" + animeId + "/episodes?start=" + cursor, context, signal),
     );
     if (page.start !== cursor || page.total !== initial.total ||
         page.offset !== initial.offset || page.tab_size !== initial.tab_size) {
@@ -173,7 +186,7 @@ function normalizeTitleCards(entries: unknown, currentId: number) {
   ).values());
 }
 
-export function normalizeCxTitle(props: any, language?: string, includeTitleCards = true) {
+export function normalizeCxTitle(props: any, language?: string, includeTitleCards = true, unified = false) {
   const {anime} = props;
   const inventory = readCxInventory(props.loadedEpisodes);
   const tracks: Array<{language: string; status: string; episodes_count?: number; airing_day?: string}> =
@@ -193,7 +206,9 @@ export function normalizeCxTitle(props: any, language?: string, includeTitleCard
     recommendations: includeTitleCards ? normalizeTitleCards(props.recommendedAnimes, anime.id) : [],
     dub: language ? language === "ita" : tracks.length > 0 && tracks.every(track => track.language === "ita"),
     preferredAudio: language,
-    sourceEpisodeCount: inventory.total,
+    sourceEpisodeCount: unified && inventory.start === inventory.offset && inventory.total <= inventory.tab_size
+      ? new Set(inventory.episodes.filter(episode => episode.videos.length).map(episode => episode.id)).size
+      : inventory.total,
     runtime: anime.episode_runtime > 0
       ? anime.episode_runtime * 60 : first?.videos.find(video => video.runtime)?.runtime,
   };
