@@ -66,6 +66,7 @@ export const wrapInfo = (
 
   return {
     ...info,
+    seasonLoading: "eager",
     related: wrapTitleCards(info.related, source),
     ...(source === "animeunity" && info.recommendations !== undefined
       ? {recommendations: wrapTitleCards(info.recommendations, source)}

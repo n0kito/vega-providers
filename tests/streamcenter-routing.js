@@ -138,6 +138,7 @@ assert.strictEqual(
 const wrappedInfo = contentModule.wrapInfo(
   {
     title: "Example",
+    seasonLoading: "lazy",
     image: "",
     synopsis: "",
     imdbId: "",
@@ -161,6 +162,7 @@ const wrappedInfo = contentModule.wrapInfo(
   },
   "animeunity",
 );
+assert.strictEqual(wrappedInfo.seasonLoading, "eager");
 assert(routing.resolveMetaRoute(wrappedInfo.related[0].link)?.data.url === "123");
 assert(
   routing.resolveMetaRoute(wrappedInfo.related[0].variants[0].link)?.data.url ===

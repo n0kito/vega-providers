@@ -1201,6 +1201,7 @@ export const getMeta = async function ({
 
     return {
       title: titleName,
+      seasonLoading: "eager",
       ...(age === undefined ? {} : {age}),
       synopsis: normalizeText(plot || ""),
       image: poster || background || "",

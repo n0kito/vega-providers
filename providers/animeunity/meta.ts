@@ -484,6 +484,7 @@ export const getMeta = async function ({
 
     return {
       titleKey,
+      seasonLoading: "eager",
       title,
       synopsis: metaPayload.synopsis,
       image: background || poster,

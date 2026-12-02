@@ -82,6 +82,7 @@ const testStreamingUnityOverlap = async () => {
   }
   const info = await result;
   assert.strictEqual(info.title, "Complete Provider Title");
+  assert.strictEqual(info.seasonLoading, "eager");
   assert.strictEqual(info.linkList[0].availabilityStatus, "available");
   assert.strictEqual(info.linkList[0].episodesLink,
     `${baseUrl}/it/titles/77-complete-provider-title/season-1`);
@@ -147,6 +148,7 @@ const testAnimeUnityOverlap = async () => {
   }
   const info = await result;
   assert.strictEqual(info.title, "Anime fixture");
+  assert.strictEqual(info.seasonLoading, "eager");
   assert.strictEqual(info.related.length, 1);
   assert.strictEqual(info.related[0].title, "Related fixture");
   assert(info.linkList.length > 0);

@@ -41,6 +41,7 @@ const runPipeline = async (query, source, signal) => {
     providerContext,
   });
   assert(info.title, `${source} meta title must exist`);
+  assert.strictEqual(info.seasonLoading, "eager");
   const mirrorUrl = new URL(routing.resolveMetaRoute(post.link).data.url);
   mirrorUrl.hostname = "provider-mirror.example";
   const mirroredPost = wrapPost({ ...post, link: mirrorUrl.toString() }, source);

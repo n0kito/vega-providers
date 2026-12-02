@@ -95,6 +95,7 @@ export type ArtworkCandidate = {
 };
 
 export interface Info {
+  seasonLoading?: "eager" | "lazy";
   age?: number;
   titleKey?: string;
   titleParams?: I18nParams;
