@@ -1,6 +1,7 @@
 import { ProviderContext } from "../types";
 import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { readInertia } from "./sourceOrigin";
+import { legacyAliases } from "./cxLegacyAliases";
 
 export type CxVideo = {
   id: number;
@@ -92,6 +93,11 @@ export function cxSlugFromLink(link: string): string {
 export function cxLanguageFromLink(link: string): string | undefined {
   const language = String(link).match(/[?&]audio=([a-z]{3})(?:[&#]|$)/i)?.[1];
   return language?.toLowerCase();
+}
+
+export function cxLegacyLanguage(requestedId: number, currentId: number): string | undefined {
+  const alias = legacyAliases[requestedId];
+  return alias?.[0] === currentId ? alias[1] : undefined;
 }
 
 export function readCxInventory(raw: any): CxInventory {

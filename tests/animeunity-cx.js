@@ -2,11 +2,13 @@ const assert = require("node:assert/strict");
 const cheerio = require("cheerio");
 
 const {getPosts} = require("../dist/animeunity/posts");
-const {getMeta} = require("../dist/animeunity/meta");
+const {getMeta, getArtwork} = require("../dist/animeunity/meta");
 const {getEpisodeInventory} = require("../dist/animeunity/episodes");
 const {getStream} = require("../dist/animeunity/stream");
 const {resolveAnimeUnityOrigin} = require("../dist/animeunity/sourceOrigin");
 const {getMeta: getStreamCenterMeta} = require("../dist/streamcenter/meta");
+const {getStream: getStreamCenterStream} = require("../dist/streamcenter/stream");
+const {encodeRoute} = require("../dist/streamcenter/routing");
 
 const host = "https://animeunity.cx";
 const anime = {
@@ -37,6 +39,7 @@ async function run() {
   const kv = new Map();
   const requests = [];
   let relatedAnimes = [anime, film, film, null];
+  let liveEpisode = episode;
   const ctx = {
     getBaseUrl: async () => "https://www.animeunity.so",
     cheerio, commonHeaders: {},
@@ -55,21 +58,19 @@ async function run() {
         "Mercoledì": [schedule(false, "2026-12-02T16:45:00+01:00", "9"),
           schedule(true, "2026-12-02T17:30:00+01:00", "6")],
       }};
-      if (url.endsWith("/catalogs/animeunity/cx-playback.json")) return {data: {
-        schema: 1, titles: [[12, [50573, 5987]]], artwork: {12: [21, 21]},
-      }};
-      if (url.startsWith(host + "/anime/12-title")) {
-        const isVideo = url.endsWith("/50573");
+      if (url.endsWith("/catalogs/animeunity/cx-favorites.json")) return {data: {schema: 1, titles: [anime]}};
+      if (url.startsWith(host + "/anime/12-title") || url === host + "/anime/2998-title") {
+        const videoId = Number(new URL(url).pathname.split("/").at(-1));
         return {data: title("Anime", {
-          anime, episode, video: episode.videos[0],
-          loadedEpisodes: {episodes: [episode], total: 1, start: 1, offset: 1, tab_size: 120},
+          anime, episode: liveEpisode, video: liveEpisode.videos.find(video => video.id === videoId),
+          loadedEpisodes: {episodes: [liveEpisode], total: 1, start: 1, offset: 1, tab_size: 120},
           relatedAnimes,
           recommendedAnimes: [
             similar,
             {...film, images: {poster: "https://img.animeunity.cx/recommended.jpg"}},
           ],
           embedUrl: "https://vixcloud.cc/embed/1",
-        }), request: {responseURL: host + "/anime/12-one-piece" + (isVideo ? "/50573" : "")}};
+        }), request: {responseURL: host + "/anime/12-one-piece" + (videoId ? `/${videoId}` : "")}};
       }
       if (url === "https://vixcloud.cc/embed/1") return {data:
         "window.masterPlaylist = {url: 'https://cdn.test/master.m3u8'};"};
@@ -93,15 +94,32 @@ async function run() {
     ["Wednesday", "dubbed", "Ep. 6", "2026-12-02T17:30:00+01:00"],
   ]);
   assert.match(rows[1].link, /audio=ita$/);
-  assert.deepEqual(rows[0].artworkHints, {anilistId: 21, malId: 21, isMovie: false});
-  await getPosts({filter: "calendar", page: 1, providerContext: ctx});
-  assert.equal(requests.filter(url => url.endsWith("/cx-playback.json")).length, 1);
+  assert.deepEqual(rows[0].artworkHints, {anilistId: undefined, malId: undefined, isMovie: false});
+  assert.deepEqual(requests.slice(3).filter(url => !url.endsWith("/index-manifest.json")), [host + "/api/calendar"]);
   assert.ok(!requests.some(url => url.startsWith(host + "/anime/")));
+  const favorites = await getPosts({filter: "archive?order=favorites", page: 1, providerContext: ctx});
+  assert.deepEqual(favorites.map(post => post.title), [anime.title]);
+  assert.ok(requests.some(url => url.endsWith("/cx-favorites.json")));
+  assert.equal(kv.size, 0);
+  const cold = await getStream({link: "50573", type: "series", providerContext: ctx});
+  assert.ok(cold.some(stream => stream.type === "m3u8"));
+  const coldStreamCenter = await getStreamCenterStream({
+    link: encodeRoute("stream", "animeunity", {url: "50573", fallbacks: []}),
+    type: "series", providerContext: ctx,
+  });
+  assert.ok(coldStreamCenter.some(stream => stream.type === "m3u8"));
   const inventory = await getEpisodeInventory({url: "12|1|1|||ita", providerContext: ctx});
   assert.equal(inventory.episodes[0].link, "50573");
   assert.deepEqual(inventory.episodes[0].animeunity.languages, ["ita", "jpn"]);
   assert.equal(inventory.episodes[0].animeunity.groupId, 1205);
+  assert.ok(kv.size > 0);
+  const legacyInventory = await getEpisodeInventory({url: "2998|1|1", providerContext: ctx});
+  assert.deepEqual(legacyInventory.episodes.map(episode => episode.link), ["50573"]);
+  const legacyInfo = await getMeta({link: host + "/anime/2998-title", providerContext: ctx});
+  assert.match(legacyInfo.linkList[0].episodesLink, /\|ita$/);
   const link = host + "/anime/12-title?audio=ita";
+  const livePoster = await getArtwork({link, fields: ["poster"], providerContext: ctx});
+  assert.deepEqual(livePoster, {poster: anime.images.poster, logo: undefined, background: undefined, resolved: true});
   const info = await getMeta({link, providerContext: ctx});
   assert.deepEqual(info.related.map(item => [item.link, item.image]), [
     [host + "/anime/5308-one-piece-movie", film.images.poster],
@@ -123,7 +141,15 @@ async function run() {
   assert.deepEqual(noRelated.recommendations, info.recommendations);
   const streams = await getStream({link: "50573", type: "series", providerContext: ctx});
   assert.ok(streams.some(stream => stream.type === "m3u8"));
+  // A new video isn't in the bundled snapshot. A fresh runtime can play it
+  // using the ownership that the live inventory saved before playback.
+  liveEpisode = {...episode, videos: [{id: 300000, language: "ita"}]};
+  const live = await getEpisodeInventory({url: "12|1|1|||ita", providerContext: ctx});
+  assert.equal(live.episodes[0].link, "300000");
+  const resumed = await getStream({link: "300000", type: "series", providerContext: {...ctx}});
+  assert.ok(resumed.some(stream => stream.type === "m3u8"));
   assert.ok(!requests.some(url => url.includes("/info_api/") || url.includes("/embed-url/")));
+  assert.ok(!requests.some(url => url.endsWith("/cx-playback.json")));
 }
 
 run().then(() => console.log("AnimeUnity CX migration: OK"))

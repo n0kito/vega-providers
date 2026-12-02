@@ -10,7 +10,8 @@ import { STREAM_HEADERS, TIMEOUTS } from "./config";
 import { deduplicateStreams } from "../streamDedup";
 import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
 import { getCxTitle, isPositiveId } from "./cxSource";
-import { resolveCxVideoTitle } from "./cxCompatibility";
+import { readCxVideoTitle } from "./cxVideoCache";
+import { legacyCxVideoTitle } from "./cxLegacyVideo";
 import { ItalianPlaybackTitle, mappedItalianEpisode } from "../utils/italianPlayback";
 import { withHttpPlayback } from "../utils/italianPlayback/highQuality";
 import { resolveAniBridgeEpisodeMappings } from "./mappings/ranges";
@@ -65,7 +66,7 @@ const getPrimaryStreams = async function ({
     if (isCxSource(baseHost)) {
       const videoId = /^\d+$/.test(link) ? Number(link) : 0;
       if (!isPositiveId(videoId)) return [];
-      const animeId = await resolveCxVideoTitle(providerContext, videoId, signal);
+      const animeId = await readCxVideoTitle(providerContext, videoId) ?? legacyCxVideoTitle(videoId);
       if (!animeId) return [];
       const props = await getCxTitle(baseHost, animeId, providerContext, "", videoId, signal);
       if (props.video?.is_hidden) return [];

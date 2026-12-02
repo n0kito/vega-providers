@@ -541,17 +541,18 @@ Full CX metadata uses `related` for the site's related works and
 `recommendations` for its suggested titles. StreamCenter forwards both lists
 for AnimeUnity titles. Vega currently displays `related` in its Correlati tab.
 
-The provider uses two compact files in `catalogs/animeunity`. The first
-resolves video IDs already stored by older versions of Vega and matches
-retired title IDs by shared video IDs. It also fills in the AniList and MAL
-IDs omitted from the public lists so artwork can be resolved without opening
-each title page. The second supplies the Favorites ordering, which the public
-archive API does not expose as a sort.
-To regenerate them from the verified local source checkpoints, run
-`python scripts/build-animeunity-cx-catalog.py PATH_TO_DATABASE`.
+Home and search use AniList and MAL IDs from the live lists or unambiguous
+direct IDs from Unified. If artwork requires more information for a title,
+the provider reads its CX title page on demand.
+Live episode inventories remember video ownership on the device. The provider
+bundles compact compatibility indexes for saved video IDs on a cold cache
+and for the audio language of confirmed legacy redirects. The CX page still
+supplies the current player URL. `catalogs/animeunity/cx-favorites.json`
+supplies the Favorites ordering, which the public archive API does not expose.
+To regenerate the indexes and Favorites from verified local source checkpoints,
+install `zstd` and run `python scripts/build-animeunity-cx-catalog.py PATH_TO_DATABASE`.
 Use `--archive-json` to supply a complete, more recent CX archive for the
-Favorites ranking. New video IDs are also remembered from live episode
-inventories on the device.
+Favorites ranking.
 
 After building, run `npm run test:animeunity:pokemon:live` and
 `npm run test:animeunity:jujutsu:live` with `TMDB_API_KEY` set to test the

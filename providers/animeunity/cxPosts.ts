@@ -4,8 +4,8 @@ import { ARCHIVE_GENRES } from "./filters";
 import { getCxJson, isPositiveId } from "./cxSource";
 import { readInertia } from "./sourceOrigin";
 import { getProviderRuntimeCache } from "./mappings/runtimeCache";
-import { readCxFavorites, withCxArtworkHints } from "./cxCompatibility";
-import { catalogArtwork } from "./catalogMetadata";
+import { readCxFavorites } from "./cxFavorites";
+import { catalogArtwork, catalogArtworkIds } from "./catalogMetadata";
 import { loadAnimeCatalogWork, warmAnimeCatalog } from "./downloadedCatalog";
 import { extractAnimeId } from "./parsers/meta";
 
@@ -112,18 +112,17 @@ async function getLiveCxPosts(
 ): Promise<Post[]> {
   const [key, query] = String(filter || "latest").split("?", 2);
   const input = new URLSearchParams(query);
-  const addArtworkHints = (list: Post[]) => withCxArtworkHints(list, context, signal);
   if (key === "calendar") {
-    return page <= 1 ? addArtworkHints(calendarPosts(await getCxJson(origin, "/api/calendar", context, signal), origin)) : [];
+    return page <= 1 ? calendarPosts(await getCxJson(origin, "/api/calendar", context, signal), origin) : [];
   }
   if (key === "latest") {
     const payload = await getCxJson(origin, "/api/home/latest-episodes?page=" + page, context, signal);
-    return addArtworkHints(latestPosts(payload?.data, origin));
+    return latestPosts(payload?.data, origin);
   }
   const order = input.get("order") || "";
   if (order === "favorites") {
     const ranked = await readCxFavorites(context, signal);
-    return addArtworkHints(posts(ranked.slice((page - 1) * 30, page * 30), origin));
+    return posts(ranked.slice((page - 1) * 30, page * 30), origin);
   }
   const params = new URLSearchParams({page: String(Math.max(1, page))});
   const type = input.get("type");
@@ -173,7 +172,7 @@ async function getLiveCxPosts(
     params.set("page", String(((first + page - 2) % result.last_page) + 1));
     if (params.get("page") !== String(result.current_page)) result = await load();
   }
-  return addArtworkHints(posts(result?.data, origin));
+  return posts(result?.data, origin);
 }
 
 export async function getCxPosts(
@@ -187,17 +186,21 @@ export async function getCxPosts(
   if (signal?.aborted || !posts.length) return [];
 
   const ids = posts.map(post => extractAnimeId(post.link));
-  const posters = new Map(await Promise.all([...new Set(ids)].map(async id => {
+  const works = new Map(await Promise.all([...new Set(ids)].map(async id => {
     const work = id === null ? undefined : await loadAnimeCatalogWork(context, id);
-    return [id, catalogArtwork(work, "poster", [], "w300")?.url] as const;
+    return [id, {image: catalogArtwork(work, "poster", [], "w300")?.url, ids: catalogArtworkIds(work)}] as const;
   })));
   if (signal?.aborted) return [];
 
   return posts.map((post, index) => {
-    const image = posters.get(ids[index]);
-    if (!image) return post;
+    const catalog = works.get(ids[index]);
+    const image = catalog?.image;
+    const hints = post.artworkHints;
+    const artworkHints = !hints?.anilistId && !hints?.malId && (catalog?.ids.anilistId || catalog?.ids.malId)
+      ? {...hints, ...catalog.ids} : hints;
+    if (!image) return artworkHints === hints ? post : {...post, artworkHints};
     return {
-      ...post, image, posterResolved: true,
+      ...post, image, artworkHints, posterResolved: true,
       variants: post.variants?.map(variant => ({...variant, image})),
     };
   });

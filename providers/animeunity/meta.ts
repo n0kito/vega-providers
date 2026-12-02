@@ -10,8 +10,7 @@ import {
 import { buildAnimeLink, normalizeImageUrl } from "./utils";
 import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
-import { cxLanguageFromLink, cxSlugFromLink, getCxTitle, normalizeCxTitle } from "./cxSource";
-import { resolveCxLegacyAudio } from "./cxCompatibility";
+import { cxLanguageFromLink, cxLegacyLanguage, cxSlugFromLink, getCxTitle, normalizeCxTitle } from "./cxSource";
 import { AnimeUnityArtwork, resolveAniZipArtwork } from "./artwork";
 import { resolveAnimeUnityCinemetaMetadata } from "./cinemeta";
 import { resolveAnimeUnityTrailer } from "./trailers";
@@ -48,8 +47,7 @@ async function readTitleInfo(
   }
   const slug = cxSlugFromLink(link);
   const props = await getCxTitle(baseHost, animeId, context, slug);
-  const language = cxLanguageFromLink(link) ||
-    (props.anime.id !== animeId ? await resolveCxLegacyAudio(context, animeId) : undefined);
+  const language = cxLanguageFromLink(link) || cxLegacyLanguage(animeId, props.anime.id);
   return normalizeCxTitle(props, language);
 }
 

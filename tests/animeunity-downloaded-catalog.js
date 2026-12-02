@@ -33,6 +33,8 @@ function compressedFixture() {
     work_ids: table("work_id,service,external_id,association", [
       ["work-1","tmdb_show","123","reviewed"],["work-1","tmdb_show","999","historical"],
       ["work-1","tvdb_show","234","enriched"],
+      ["work-1","anilist","21","direct"],["work-1","anilist","990","historical"],
+      ["work-1","mal","22","direct"],["work-1","mal","23","direct"],
     ]),
     mapping_targets: table("work_id,service,external_id,scope,ranges", [
       ["work-1","tmdb_show","123","s1",{"1-5":"1-5"}],
@@ -101,7 +103,7 @@ test("Home and search return the selected poster on the card and preserve unreso
   const {providerContext, requests} = context(spec, archive);
   const livePoster = "https://img.animeunity.cx/live.jpg";
   const rows = [456, 457].map(id => ({
-    id, slug: `anime-${id}`, title: `Anime ${id}`, anilist_id: id,
+    id, slug: `anime-${id}`, title: `Anime ${id}`,
     images: {poster: livePoster}, variants: [{language: "jpn"}, {language: "ita"}],
   }));
   providerContext.getBaseUrl = async () => "https://animeunity.cv";
@@ -118,6 +120,7 @@ test("Home and search return the selected poster on the card and preserve unreso
     assert.equal(posts.length, 2);
     assert.equal(posts[0].image, selectedPoster);
     assert.equal(posts[0].posterResolved, true);
+    assert.deepEqual(posts[0].artworkHints, {anilistId: 21, malId: undefined, isMovie: false});
     assert.deepEqual(posts[0].variants.map(variant => variant.image), [selectedPoster, selectedPoster]);
     assert.equal(posts[1].image, livePoster);
     assert.equal(posts[1].posterResolved, undefined);
