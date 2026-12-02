@@ -64,7 +64,7 @@ function fixture(name, image = poster(name)) {
   const compressed = result.stdout;
   const revision = sha(raw);
   return {compressed, raw, manifest: {...publicManifest, revision, snapshot: {...publicManifest.snapshot,
-    url: publicManifest.snapshot.url.replace(publicManifest.revision.slice(0,12), revision.slice(0,12)),
+    url: publicManifest.snapshot.url.replace(/\/streamingunity-catalog-[a-f0-9]+\//, `/streamingunity-catalog-${revision.slice(0,12)}/`),
     bytes: compressed.length, sha256: sha(compressed), uncompressedBytes: raw.length}}};
 }
 
