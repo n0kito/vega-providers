@@ -1,6 +1,7 @@
 import { ProviderContext } from "../types";
 import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { readInertia } from "./sourceOrigin";
+import { legacyAliases } from "./cxLegacyAliases";
 
 export type CxVideo = {
   id: number;
@@ -104,6 +105,11 @@ export function parseCxEpisodeLink(link: string) {
   if (isPositiveId(animeId) && isPositiveId(groupId) && Number.isSafeInteger(start)) {
     return {animeId, groupId, start};
   }
+}
+
+export function cxLegacyLanguage(requestedId: number, currentId: number): string | undefined {
+  const alias = legacyAliases[requestedId];
+  return alias?.[0] === currentId ? alias[1] : undefined;
 }
 
 export function readCxInventory(raw: any): CxInventory {

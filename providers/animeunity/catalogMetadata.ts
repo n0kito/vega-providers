@@ -28,6 +28,17 @@ export function catalogArtwork(work: AnimeCatalogWork | undefined, field: Field,
   };
 }
 
+export function catalogArtworkIds(work?: AnimeCatalogWork) {
+  const directId = (service: string) => {
+    const ids = new Set(work?.ids.filter(([name, , association]) =>
+      name === service && association === "direct").map(([, id]) => Number(id)));
+    if (ids.size !== 1) return;
+    const [id] = ids;
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  };
+  return {anilistId: directId("anilist"), malId: directId("mal")};
+}
+
 function reviewedTargets(service: "tmdb" | "tvdb", rules: NonNullable<NonNullable<AnimeCatalogWork["reviewed"]>["tmdb"]>) {
   return rules.map(({id, type, season, episodes}): AniBridgeTarget => {
     const provider = service + (type === "movie" ? "_movie" : "_show") as AniBridgeTarget["provider"];

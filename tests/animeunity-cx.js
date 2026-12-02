@@ -61,9 +61,6 @@ async function run() {
         "Mercoledì": [schedule(false, "2026-12-02T16:45:00+01:00", "9"),
           schedule(true, "2026-12-02T17:30:00+01:00", "6")],
       }};
-      if (url.endsWith("/catalogs/animeunity/cx-playback.json")) return {data: {
-        schema: 1, titles: [[12, [50573, 5987]]], aliases: {2998: [12, "ita"]}, artwork: {12: [21, 21]},
-      }};
       if (url.endsWith("/catalogs/animeunity/cx-favorites.json")) return {data: {schema: 1, titles: [anime]}};
       if (url.startsWith(host + "/anime/12-title") || url === host + "/anime/2998-title") {
         const videoId = Number(new URL(url).pathname.split("/").at(-1));
@@ -100,8 +97,8 @@ async function run() {
     ["Wednesday", "dubbed", "Ep. 6", "2026-12-02T17:30:00+01:00"],
   ]);
   assert.match(rows[1].link, /audio=ita$/);
-  assert.deepEqual(rows[0].artworkHints, {anilistId: 21, malId: 21, isMovie: false});
-  assert.deepEqual(requests.slice(3).filter(url => !url.endsWith("/index-manifest.json") && !url.endsWith("/cx-playback.json")), [host + "/api/calendar"]);
+  assert.deepEqual(rows[0].artworkHints, {anilistId: undefined, malId: undefined, isMovie: false});
+  assert.deepEqual(requests.slice(3).filter(url => !url.endsWith("/index-manifest.json")), [host + "/api/calendar"]);
   assert.ok(!requests.some(url => url.startsWith(host + "/anime/")));
   const favorites = await getPosts({filter: "archive?order=favorites", page: 1, providerContext: ctx});
   assert.deepEqual(favorites.map(post => post.title), [anime.title]);
@@ -189,7 +186,7 @@ async function run() {
   const remainingStreams = await getStream(playArgs);
   assert.deepEqual(new Set(remainingStreams.map(stream => stream.audioLanguage)), new Set(["ita"]));
   assert.ok(!requests.some(url => url.includes("/info_api/") || url.includes("/embed-url/")));
-  assert.equal(requests.filter(url => url.endsWith("/cx-playback.json")).length, 2);
+  assert.ok(!requests.some(url => url.endsWith("/cx-playback.json")));
 }
 
 run().then(() => console.log("AnimeUnity CX migration: OK"))

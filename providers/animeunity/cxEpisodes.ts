@@ -1,6 +1,6 @@
 import { ProviderContext } from "../types";
-import { cxEpisodeLink, getCxEpisodes, getCxTitle, normalizeCxTitle, readCxInventory, selectCxVideo } from "./cxSource";
-import { rememberCxVideos, resolveCxLegacyAudio } from "./cxCompatibility";
+import { cxEpisodeLink, cxLegacyLanguage, getCxEpisodes, getCxTitle, normalizeCxTitle, readCxInventory, selectCxVideo } from "./cxSource";
+import { rememberCxVideos } from "./cxVideoCache";
 import { EpisodeRangeRequest } from "./episodeRanges";
 
 export async function getCxEpisodeRange(
@@ -9,8 +9,7 @@ export async function getCxEpisodeRange(
   const props = await getCxTitle(origin, request.animeId, context);
   const anime = props.anime.id as number;
   const unified = context.animeUnityUnifiedEpisodes === true;
-  const language = unified ? undefined : request.language ||
-    (request.animeId !== anime ? await resolveCxLegacyAudio(context, request.animeId) : undefined);
+  const language = unified ? undefined : request.language || cxLegacyLanguage(request.animeId, anime);
   const inventory = readCxInventory(props.loadedEpisodes);
   const last = inventory.offset + inventory.total - 1;
   const episodes = await getCxEpisodes(
