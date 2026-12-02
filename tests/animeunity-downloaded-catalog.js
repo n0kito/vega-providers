@@ -5,6 +5,9 @@ const fs = require("node:fs");
 const test = require("node:test");
 const {getArtwork} = require("../dist/animeunity/meta");
 const {getArtwork: getStreamCenterArtwork} = require("../dist/streamcenter/meta");
+const {getPosts, getSearchPosts} = require("../dist/animeunity/posts");
+const {getPosts: getStreamCenterPosts} = require("../dist/streamcenter/posts");
+const {encodeFilterRoute} = require("../dist/streamcenter/routing");
 const {loadAnimeCatalogWork} = require("../dist/animeunity/downloadedCatalog");
 const {catalogEpisodeMapping, resolveCatalogMapping} = require("../dist/animeunity/catalogMetadata");
 const {resolveAniBridgeEpisodeMappings} = require("../dist/animeunity/mappings");
@@ -92,6 +95,38 @@ test("snapshot serves AnimeUnity and StreamCenter, persists and respects reviewe
 });
 
 const actual = process.env.VEGA_ANIME_CATALOG_TEST_FILE;
+
+test("Home and search return the selected poster on the card and preserve unresolved cards", async () => {
+  const {spec, archive} = compressedFixture();
+  const {providerContext, requests} = context(spec, archive);
+  const livePoster = "https://img.animeunity.cx/live.jpg";
+  const rows = [456, 457].map(id => ({
+    id, slug: `anime-${id}`, title: `Anime ${id}`, anilist_id: id,
+    images: {poster: livePoster}, variants: [{language: "jpn"}, {language: "ita"}],
+  }));
+  providerContext.getBaseUrl = async () => "https://animeunity.cv";
+  const originalGet = providerContext.axios.get;
+  providerContext.axios.get = url => url.startsWith("https://animeunity.cv/api/archive?")
+    ? Promise.resolve({data: {data: rows}}) : originalGet(url);
+  const args = {filter: encodeFilterRoute("animeunity", "archive"), page: 1, providerValue: "streamcenter", providerContext};
+  const selectedPoster = poster.replace("/original/", "/w300/");
+  for (const posts of await Promise.all([
+    getPosts({...args, filter: "archive", providerValue: "animeunity"}),
+    getSearchPosts({...args, searchQuery: "Anime", providerValue: "animeunity"}),
+    getStreamCenterPosts(args),
+  ])) {
+    assert.equal(posts.length, 2);
+    assert.equal(posts[0].image, selectedPoster);
+    assert.equal(posts[0].posterResolved, true);
+    assert.deepEqual(posts[0].variants.map(variant => variant.image), [selectedPoster, selectedPoster]);
+    assert.equal(posts[1].image, livePoster);
+    assert.equal(posts[1].posterResolved, undefined);
+  }
+  assert.equal(requests.length, 2);
+  assert.match(requests[0], /\/index-manifest\.json$/);
+  assert.equal(requests[1], spec.snapshot.url);
+});
+
 test("real release asset is compatible with the runtime index", {skip:!actual}, async () => {
   const archive = fs.readFileSync(actual);
   const {providerContext,requests} = context(manifest,archive);

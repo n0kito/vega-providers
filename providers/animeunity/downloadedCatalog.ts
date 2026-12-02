@@ -218,8 +218,8 @@ async function refresh(context: ProviderContext, state: State) {
   return view;
 }
 
-export async function loadAnimeCatalogWork(context: ProviderContext, animeId: number): Promise<AnimeCatalogWork | undefined> {
-  if (!Number.isSafeInteger(animeId) || animeId <= 0 || context.metadataTasks || !context.kvStore?.get || !context.kvStore?.set) return;
+async function prepareAnimeCatalog(context: ProviderContext) {
+  if (context.metadataTasks || !context.kvStore?.get || !context.kvStore?.set) return;
   const cache = getProviderRuntimeCache(context);
   let state = cache.get(PREFIX) as State | undefined;
   if (!state) {
@@ -246,6 +246,18 @@ export async function loadAnimeCatalogWork(context: ProviderContext, animeId: nu
     }).finally(() => { current.pending = undefined; });
     void current.pending.catch(() => {});
   }
+  return current;
+}
+
+export async function warmAnimeCatalog(context: ProviderContext): Promise<void> {
+  const state = await prepareAnimeCatalog(context);
+  if (!state?.view) await state?.pending?.catch(() => undefined);
+}
+
+export async function loadAnimeCatalogWork(context: ProviderContext, animeId: number): Promise<AnimeCatalogWork | undefined> {
+  if (!Number.isSafeInteger(animeId) || animeId <= 0) return;
+  const current = await prepareAnimeCatalog(context);
+  if (!current) return;
   const view = current.view;
   try {
     const active = view ?? await current.pending;

@@ -5,6 +5,9 @@ import { getCxJson, isPositiveId } from "./cxSource";
 import { readInertia } from "./sourceOrigin";
 import { getProviderRuntimeCache } from "./mappings/runtimeCache";
 import { readCxFavorites, withCxArtworkHints } from "./cxCompatibility";
+import { catalogArtwork } from "./catalogMetadata";
+import { loadAnimeCatalogWork, warmAnimeCatalog } from "./downloadedCatalog";
+import { extractAnimeId } from "./parsers/meta";
 
 const orders: Record<string, string> = {
   "a-z": "title_az",
@@ -104,7 +107,7 @@ function calendarPosts(data: Record<string, any[]>, origin: string): Post[] {
   }));
 }
 
-export async function getCxPosts(
+async function getLiveCxPosts(
   origin: string, filter: string, page: number, context: ProviderContext, signal?: AbortSignal,
 ): Promise<Post[]> {
   const [key, query] = String(filter || "latest").split("?", 2);
@@ -171,4 +174,31 @@ export async function getCxPosts(
     if (params.get("page") !== String(result.current_page)) result = await load();
   }
   return addArtworkHints(posts(result?.data, origin));
+}
+
+export async function getCxPosts(
+  origin: string, filter: string, page: number, context: ProviderContext, signal?: AbortSignal,
+): Promise<Post[]> {
+  if (signal?.aborted) return [];
+  const [posts] = await Promise.all([
+    getLiveCxPosts(origin, filter, page, context, signal),
+    warmAnimeCatalog(context),
+  ]);
+  if (signal?.aborted || !posts.length) return [];
+
+  const ids = posts.map(post => extractAnimeId(post.link));
+  const posters = new Map(await Promise.all([...new Set(ids)].map(async id => {
+    const work = id === null ? undefined : await loadAnimeCatalogWork(context, id);
+    return [id, catalogArtwork(work, "poster", [], "w300")?.url] as const;
+  })));
+  if (signal?.aborted) return [];
+
+  return posts.map((post, index) => {
+    const image = posters.get(ids[index]);
+    if (!image) return post;
+    return {
+      ...post, image, posterResolved: true,
+      variants: post.variants?.map(variant => ({...variant, image})),
+    };
+  });
 }
