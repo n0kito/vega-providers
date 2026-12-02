@@ -99,7 +99,9 @@ test("real release asset is compatible with the runtime index", {skip:!actual}, 
   assert.ok(work?.artwork.poster);
   assert.ok(work.targets.length > 0);
   assert.equal(requests.length,2);
-  assert.equal(await loadAnimeCatalogWork(providerContext,6343),undefined);
+  for (const id of [6342, 6343, 7808, 7828]) {
+    assert.ok(await loadAnimeCatalogWork(providerContext,id), `AnimeUnity ${id} must have one catalog work`);
+  }
   const special = await loadAnimeCatalogWork(providerContext,7655);
   assert.equal(special?.reviewed.tvdb[0].id,483427);
 });

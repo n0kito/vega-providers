@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "revision": "421fe5abae0eb0d6e18d88193c58945f2058125fd76f18ca196ec6f480b9ed57",
   "snapshot": {
-    "url": "https://github.com/n0kito/vega-providers/releases/download/streamingunity-catalog-421fe5abae0e/streamingunity-catalog.json.zst",
+    "url": "https://github.com/n0kito/vega-providers/releases/download/streamingunity-catalog-421fe5abae0eb0d6e18d8819/streamingunity-catalog.json.zst",
     "compression": "zstd",
     "bytes": 5765912,
     "sha256": "9ea70fc591ad69e368b080cc3cf0ccdd1b4bf6b47ea076cff44b41f352a5a4d8",
