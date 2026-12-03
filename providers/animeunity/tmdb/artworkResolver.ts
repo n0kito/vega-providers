@@ -2,7 +2,7 @@ import { runMetadataTask } from "../metadataTasks";
 import { ProviderContext } from "../../types";
 import { readTmdbApiKey, resolveApiArtwork } from "./api";
 import { getProviderRuntimeCache } from "../mappings/runtimeCache";
-import { parseTmdbDetailsPage } from "./details";
+import { fetchTmdbDetailsPage } from "./details";
 import { fetchTmdbHtml, TMDB_BASE_URL } from "./http";
 import {
   mergeTmdbImages,
@@ -120,19 +120,12 @@ async function resolveTmdbArtworkWeb({
 
   const request = (async (): Promise<TmdbArtworkMetadata | null> => {
     const path = mediaPath(type, id);
-    const detailsHtml = await fetchTmdbHtml(
+    const details = await fetchTmdbDetailsPage(
       providerContext,
       path,
       TMDB_PRIMARY_LOCALE,
       !!cached && cached.ageMs > ARTWORK_SOFT_TTL_MS
     );
-    const details = detailsHtml
-      ? parseTmdbDetailsPage(
-          detailsHtml,
-          providerContext.cheerio,
-          TMDB_PRIMARY_LOCALE
-        )
-      : null;
     if (!details && cached) {
       return pickFields(cached.value.metadata, requestedFields, imageSize);
     }

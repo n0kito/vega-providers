@@ -3,7 +3,7 @@ import { ProviderContext } from "../../types";
 import { readTmdbApiKey, resolveApiMedia } from "./api";
 import { getProviderRuntimeCache } from "../mappings/runtimeCache";
 import { fetchTmdbHtml, TMDB_BASE_URL } from "./http";
-import { parseTmdbDetailsPage } from "./details";
+import { fetchTmdbDetailsPage } from "./details";
 import { parseTmdbExpandedEpisode } from "./episodeDetails";
 import {
   mergeTmdbVideos,
@@ -94,12 +94,7 @@ async function loadLocalizedDetails(
 ): Promise<{ pages: TmdbPageMetadata[]; locales: string[] }> {
   const baseLocales = [TMDB_PRIMARY_LOCALE, TMDB_ENGLISH_LOCALE];
   const basePages = await Promise.all(
-    baseLocales.map(async (locale) => {
-      const html = await fetchTmdbHtml(providerContext, mediaPath(type, id), locale);
-      return html
-        ? parseTmdbDetailsPage(html, providerContext.cheerio, locale)
-        : null;
-    })
+    baseLocales.map(locale => fetchTmdbDetailsPage(providerContext, mediaPath(type, id), locale))
   );
   const englishPage = basePages[1] || basePages[0];
   const originalLocale = resolveOriginalLocale(
@@ -112,16 +107,7 @@ async function loadLocalizedDetails(
     (locale) => !baseLocales.includes(locale)
   );
   const remainingPages = await Promise.all(
-    remainingLocales.map(async (locale) => {
-      const html = await fetchTmdbHtml(
-        providerContext,
-        mediaPath(type, id),
-        locale
-      );
-      return html
-        ? parseTmdbDetailsPage(html, providerContext.cheerio, locale)
-        : null;
-    })
+    remainingLocales.map(locale => fetchTmdbDetailsPage(providerContext, mediaPath(type, id), locale))
   );
   pages.push(
     ...remainingPages.filter((page): page is TmdbPageMetadata => page != null)

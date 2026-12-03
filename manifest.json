@@ -2,7 +2,7 @@
   {
     "display_name": "AnimeUnity",
     "value": "animeunity",
-    "version": "1.3.58",
+    "version": "1.3.59",
     "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/animeunity.png",
     "type": "italy",
     "disabled": false
@@ -18,7 +18,7 @@
   {
     "display_name": "AltadefinizioneZ",
     "value": "altadefinizionez",
-    "version": "1.0.34",
+    "version": "1.0.35",
     "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/altadefinizionez.png",
     "type": "italy",
     "disabled": false
@@ -27,7 +27,7 @@
     "display_name": "StreamingUnity",
     "value": "streamingunity",
     "catalogManifest": "catalogs/streamingunity/manifest.json",
-    "version": "1.0.50",
+    "version": "1.0.51",
     "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/streamingunity.png",
     "type": "italy",
     "disabled": false,
@@ -36,7 +36,7 @@
   {
     "display_name": "StreamCenter",
     "value": "streamcenter",
-    "version": "1.0.68",
+    "version": "1.0.69",
     "icon": "",
     "type": "italy",
     "disabled": false,

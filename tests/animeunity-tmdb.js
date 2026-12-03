@@ -1,5 +1,6 @@
 const assert = require("assert");
 const cheerio = require("cheerio");
+const { fetchTmdbDetailsPage } = require("../dist/animeunity/tmdb/details.js");
 const {
   buildLogoLocalePriority,
   buildLocalePriority,
@@ -427,6 +428,47 @@ assert.strictEqual(episodeGroups[0].groupCount, 2);
 assert.strictEqual(episodeGroups[0].episodeCount, 24);
 
 (async () => {
+  let html = detailsFixture({ locale: "it-IT", title: "First title", overview: "First synopsis" });
+  let downloads = 0;
+  let parses = 0;
+  const detailsContext = {
+    axios: { get: async () => { downloads += 1; return { data: html }; } },
+    cheerio: { load: (...args) => { parses += 1; return cheerio.load(...args); } },
+  };
+  const getDetails = (locale = "it-IT", bypassCache = false) =>
+    fetchTmdbDetailsPage(detailsContext, "/tv/46260", locale, bypassCache);
+  const expected = parseTmdbDetailsPage(html, cheerio, "it-IT");
+  const [first, second] = await Promise.all([getDetails(), getDetails()]);
+  assert.deepStrictEqual([first, second], [expected, expected]);
+  first.genres.push("Changed by caller");
+  first.schema.name = "Changed by caller";
+  assert.deepStrictEqual(second, expected);
+  assert.deepStrictEqual(await getDetails(), expected);
+  assert.strictEqual(downloads, 1);
+  assert.strictEqual(parses, 1);
+  assert.deepStrictEqual(await getDetails("en-US"), parseTmdbDetailsPage(html, cheerio, "en-US"));
+  assert.deepStrictEqual(await getDetails("it-IT", true), expected);
+  assert.strictEqual(downloads, 3);
+  assert.strictEqual(parses, 2);
+
+  html = detailsFixture({ locale: "it-IT", title: "Updated title", overview: "Updated synopsis" });
+  assert.deepStrictEqual(await getDetails("it-IT", true), parseTmdbDetailsPage(html, cheerio, "it-IT"));
+  assert.strictEqual(parses, 3);
+  html = "Unavailable";
+  assert.strictEqual(await getDetails("it-IT", true), null);
+  assert.strictEqual(await getDetails(), null);
+  assert.strictEqual(parses, 3);
+
+  html = detailsFixture({ locale: "it-IT", title: "Other title", overview: "Other synopsis" });
+  for (let id = 1; id <= 25; id++) {
+    await fetchTmdbDetailsPage(detailsContext, `/tv/${id}`, "it-IT");
+  }
+  const downloadsBeforeEvictedPage = downloads;
+  const parsesBeforeEvictedPage = parses;
+  await fetchTmdbDetailsPage(detailsContext, "/tv/1", "it-IT");
+  assert.strictEqual(downloads, downloadsBeforeEvictedPage);
+  assert.strictEqual(parses, parsesBeforeEvictedPage + 1);
+
   const calls = [];
   const providerContext = {
     cheerio,

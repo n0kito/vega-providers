@@ -1,6 +1,6 @@
 import { ArtworkCandidate, ProviderContext } from "../types";
 import { originalLocale as tmdbLocale, readTmdbApiKey, resolveApiImageInventory } from "../animeunity/tmdb/api";
-import { parseTmdbDetailsPage } from "../animeunity/tmdb/details";
+import { fetchTmdbDetailsPage } from "../animeunity/tmdb/details";
 import { fetchTmdbHtml } from "../animeunity/tmdb/http";
 import { parseTmdbImageGallery } from "../animeunity/tmdb/images";
 import { buildLocalePriority, buildLogoLocalePriority, languageCodeFromLocale, resolveOriginalLocale } from "../animeunity/tmdb/locales";
@@ -38,8 +38,8 @@ export async function resolveTmdbImages(context: ProviderContext, id: number, ty
   const inventory = apiKey && await resolveApiImageInventory({providerContext: context, apiKey, id, type: media});
   const path = `/${media}/${id}`;
   if (!inventory && !original && fields.includes("poster")) {
-    const html = await fetchTmdbHtml(context, path, "it-IT");
-    if (html) original = resolveOriginalLocale(parseTmdbDetailsPage(html, context.cheerio, "it-IT")?.originalLanguageName);
+    const details = await fetchTmdbDetailsPage(context, path, "it-IT");
+    if (details) original = resolveOriginalLocale(details.originalLanguageName);
   }
   const output: Fields = {};
   await Promise.all(fields.map(async field => {

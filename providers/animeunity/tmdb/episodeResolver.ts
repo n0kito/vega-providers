@@ -1,7 +1,7 @@
 import { runMetadataTask } from "../metadataTasks";
 import { ProviderContext } from "../../types";
 import { readTmdbApiKey, resolveApiEpisodeSeason } from "./api";
-import { parseTmdbDetailsPage } from "./details";
+import { fetchTmdbDetailsPage } from "./details";
 import { fetchTmdbHtml, TMDB_BASE_URL } from "./http";
 import {
   buildLocalePriority,
@@ -38,18 +38,13 @@ async function resolveOriginalLanguage(
     key
   );
   if (cached && cached.ageMs <= LANGUAGE_SOFT_TTL_MS) return cached.value;
-  const html = await fetchTmdbHtml(
+  const page = await fetchTmdbDetailsPage(
     providerContext,
     `/tv/${mediaId}`,
     TMDB_PRIMARY_LOCALE,
     !!cached && cached.ageMs > LANGUAGE_SOFT_TTL_MS
   );
-  if (!html) return cached?.value;
-  const page = parseTmdbDetailsPage(
-    html,
-    providerContext.cheerio,
-    TMDB_PRIMARY_LOCALE
-  );
+  if (!page) return cached?.value;
   const language = resolveOriginalLocale(page.originalLanguageName);
   writeTmdbPersistentCache(providerContext, key, language);
   return language;

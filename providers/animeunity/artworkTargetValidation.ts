@@ -1,7 +1,6 @@
 import { ProviderContext } from "../types";
 import { AnimeMappingResolution, AniBridgeTarget } from "./mappings/types";
-import { fetchTmdbHtml } from "./tmdb/http";
-import { parseTmdbDetailsPage } from "./tmdb/details";
+import { fetchTmdbDetailsPage } from "./tmdb/details";
 import { fetchTvdbHtml } from "./tvdb/http";
 import { parseTvdbTitle } from "./tvdb/parser";
 import { runMetadataTask } from "./metadataTasks";
@@ -57,10 +56,9 @@ async function candidateTitlesUncached(
   }
 
   const path = `/${provider === "tmdb_movie" ? "movie" : "tv"}/${numericId}`;
-  const pages = await Promise.all(["en-US", "it-IT"].map(async locale => {
-    const html = await fetchTmdbHtml(providerContext, path, locale);
-    return html ? parseTmdbDetailsPage(html, providerContext.cheerio, locale) : null;
-  }));
+  const pages = await Promise.all(["en-US", "it-IT"].map(locale =>
+    fetchTmdbDetailsPage(providerContext, path, locale)
+  ));
   return pages.flatMap(page => page ? [page.title, page.originalTitle] : [])
     .filter((title): title is string => !!title);
 }

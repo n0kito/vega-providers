@@ -2,7 +2,7 @@ import { runMetadataTask } from "../metadataTasks";
 import { ProviderContext } from "../../types";
 import { readTmdbApiKey, resolveApiSeasonPoster } from "./api";
 import { getProviderRuntimeCache } from "../mappings/runtimeCache";
-import { parseTmdbDetailsPage } from "./details";
+import { fetchTmdbDetailsPage } from "./details";
 import { fetchTmdbHtml, TMDB_BASE_URL } from "./http";
 import {
   normalizeTmdbImageUrl,
@@ -59,19 +59,12 @@ async function resolveTmdbSeasonPosterWeb({
   if (pending) return pending;
 
   const request = (async (): Promise<TmdbArtworkMetadata | null> => {
-    const detailsHtml = await fetchTmdbHtml(
+    const details = await fetchTmdbDetailsPage(
       providerContext,
       `/tv/${mediaId}`,
       TMDB_PRIMARY_LOCALE,
       !!cached && cached.ageMs > SEASON_ARTWORK_SOFT_TTL_MS
     );
-    const details = detailsHtml
-      ? parseTmdbDetailsPage(
-          detailsHtml,
-          providerContext.cheerio,
-          TMDB_PRIMARY_LOCALE
-        )
-      : null;
     if (!details) {
       return cached
         ? {

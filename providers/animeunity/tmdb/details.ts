@@ -1,5 +1,12 @@
+import { ProviderContext } from "../../types";
+import { getProviderRuntimeCache } from "../mappings/runtimeCache";
+import { fetchTmdbHtml, tmdbLocalizedUrl } from "./http";
 import { normalizeTmdbImageUrl } from "./images";
 import { TmdbPageMetadata, TmdbPersonCredit } from "./types";
+
+const DETAILS_CACHE_KEY = "animeunity:tmdb:parsed-details:v1";
+const DETAILS_CACHE_LIMIT = 24;
+type ParsedDetails = { html: string; page: TmdbPageMetadata };
 
 function cleanText(value: unknown): string | undefined {
   const text = String(value ?? "")
@@ -187,4 +194,43 @@ export function parseTmdbDetailsPage(
     background: parseBackground(html),
     schema,
   };
+}
+
+function copyDetails<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(copyDetails) as T;
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([key, child]) =>
+    [key, copyDetails(child)]
+  )) as T;
+}
+
+export async function fetchTmdbDetailsPage(
+  providerContext: ProviderContext,
+  path: string,
+  locale: string,
+  bypassCache = false,
+): Promise<TmdbPageMetadata | null> {
+  const html = await fetchTmdbHtml(providerContext, path, locale, bypassCache);
+  if (!html) return null;
+
+  // Keep the HTTP cache's freshness and failure rules. Reuse only an exact page.
+  const runtime = getProviderRuntimeCache(providerContext);
+  let pages = runtime.get(DETAILS_CACHE_KEY) as Map<string, ParsedDetails> | undefined;
+  if (!pages) {
+    pages = new Map();
+    runtime.set(DETAILS_CACHE_KEY, pages);
+  }
+  const url = tmdbLocalizedUrl(path, locale);
+  const cached = pages.get(url);
+  const entry = cached?.html === html
+    ? cached
+    : { html, page: parseTmdbDetailsPage(html, providerContext.cheerio, locale) };
+  pages.delete(url);
+  pages.set(url, entry);
+  if (pages.size > DETAILS_CACHE_LIMIT) {
+    const oldest = pages.keys().next();
+    if (!oldest.done) pages.delete(oldest.value);
+  }
+  // Some consumers expose arrays and records from the page in their public result.
+  return copyDetails(entry.page);
 }
