@@ -24,8 +24,16 @@ export function parseTmdbImageGallery(
   type: TmdbImageMetadata["type"],
   fallbackLanguage: string
 ): TmdbImageMetadata[] {
-  const $ = cheerio.load(html);
-  return $("li.card[data-image-id]")
+  const selector = "li.card[data-image-id]";
+  const fast = cheerio.load(html, { xml: { xmlMode: false } });
+  const cards = fast(selector);
+  // TMDB galleries are regular HTML lists. Use the HTML5 parser for markup
+  // that depends on browser-specific tree correction or inert contexts.
+  const $ = cards.length > 0 &&
+    !cards.parents("table, template, noscript, select, p, svg, math").length
+    ? fast
+    : cheerio.load(html);
+  return $(selector)
     .map((_: number, element: any) => {
       const card = $(element);
       const image = card.find(".image_content img, a.image img").first();

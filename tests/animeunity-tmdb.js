@@ -268,6 +268,24 @@ const parsedGallery = parseTmdbImageGallery(
 assert.strictEqual(parsedGallery[0].language, "it");
 assert.strictEqual(parsedGallery[0].width, 1000);
 assert.strictEqual(parsedGallery[0].height, 500);
+
+const legacyGalleryParser = { load: (html) => cheerio.load(html) };
+const posterGallery = galleryFixture("poster", "it-IT");
+const englishGallery = galleryFixture("poster", "en-US");
+const galleryInputs = [
+  posterGallery + englishGallery,
+  `<!doctype html><title>TMDB</title><script>const text = '<li class="card" data-image-id="fake">';</script>${posterGallery}`,
+  `<table><tr><td>${posterGallery}</td></tr></table>${englishGallery}`,
+  `<template>${posterGallery}</template>${englishGallery}`,
+  '<main>No artwork</main>',
+];
+for (const html of galleryInputs) {
+  assert.deepStrictEqual(
+    parseTmdbImageGallery(html, cheerio, "poster", "it"),
+    parseTmdbImageGallery(html, legacyGalleryParser, "poster", "it"),
+  );
+}
+
 const sortedImages = mergeTmdbImages(
   [
     parsedGallery,
