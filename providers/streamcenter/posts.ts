@@ -17,6 +17,7 @@ type PostsArgs = {
   providerValue: string;
   signal: AbortSignal;
   providerContext: ProviderContext;
+  limit?: number;
 };
 
 const settledPosts = (tasks: Array<Promise<Post[]>>): Promise<Post[][]> =>
@@ -72,6 +73,7 @@ const getUnifiedArchive = (args: PostsArgs): Promise<Post[]> => {
     tasks.push(
       getStreamingPosts({
         ...args,
+        limit: undefined,
         filter: mapStreamingArchiveFilter(args.filter),
         providerValue: "streamingunity",
       })

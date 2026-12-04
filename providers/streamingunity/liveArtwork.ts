@@ -139,6 +139,10 @@ export async function applyArtworkToCard<T extends { link: string; title: string
   if (!catalog || !titleId || !source || catalog.cards?.has(titleId) || catalog.titles.has(titleId)) {
     return withCatalogArtwork(item, catalog, quality);
   }
+  const recentPoster = catalog.recentPosters?.get(titleId);
+  if (recentPoster) {
+    return {...item, image: resizeTmdbArtwork(recentPoster, "poster", quality)};
+  }
   const selected = await resolveLiveArtwork({context, ...source, titleId, signal,
     detailUrl: item.link,
     type: String(source.title.type).toLowerCase() === "tv" ? "series" : "movie", fields: ["poster"]});

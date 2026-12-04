@@ -33,7 +33,16 @@ function parseIndex(json: string, revision: string): CatalogIndex {
     }
     cards.set(card[0], card as CatalogCard);
   }
-  return { cards, titles: new Map(), paths: new Map(), rules: new Map() };
+  const recentPosters = new Map<string, string>();
+  if (Array.isArray(payload.recentPosters) && payload.recentPosters.length <= 250) {
+    for (const entry of payload.recentPosters) {
+      if (Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" &&
+          /^\d+$/.test(entry[0]) && !cards.has(entry[0]) && imageUrl(entry[1])) {
+        recentPosters.set(entry[0], entry[1]);
+      }
+    }
+  }
+  return { cards, recentPosters, titles: new Map(), paths: new Map(), rules: new Map() };
 }
 
 export async function restoreCards(context: ProviderContext): Promise<CardView | undefined> {

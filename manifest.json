@@ -27,7 +27,7 @@
     "display_name": "StreamingUnity",
     "value": "streamingunity",
     "catalogManifest": "catalogs/streamingunity/manifest.json",
-    "version": "1.0.54",
+    "version": "1.0.55",
     "icon": "https://cdn.jsdelivr.net/gh/n0kito/vega-providers@main/assets/streamingunity.png",
     "type": "italy",
     "disabled": false,
@@ -36,7 +36,7 @@
   {
     "display_name": "StreamCenter",
     "value": "streamcenter",
-    "version": "1.0.76",
+    "version": "1.0.77",
     "icon": "",
     "type": "italy",
     "disabled": false,

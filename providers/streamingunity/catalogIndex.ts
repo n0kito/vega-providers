@@ -22,6 +22,7 @@ export type CatalogIndex = {
   paths: Map<string, string>;
   rules: Map<string, Rule>;
   cards?: Map<string, CatalogCard>;
+  recentPosters?: Map<string, string>;
 };
 
 export type CatalogCard = [titleId: string, workId: number, title: string | null, image: string | null];

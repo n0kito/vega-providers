@@ -71,12 +71,12 @@ function fixture(name, image = poster(name)) {
     bytes: compressed.length, sha256: sha(compressed), uncompressedBytes: raw.length}}};
 }
 
-function withCards(artifact = fixture("first")) {
+function withCards(artifact = fixture("first"), recentPosters) {
   const {revision, snapshot} = artifact.manifest;
   const full = JSON.parse(artifact.raw);
   const image = full.tables.artwork.rows.find(row => row[1] === "poster")[2];
   const raw = Buffer.from(JSON.stringify({format:"vega-cinema-streamingunity-cards-v1",
-    schemaVersion:1, revision, cards:[["12",1,"Serie locale",image]]}));
+    schemaVersion:1, revision, cards:[["12",1,"Serie locale",image]], recentPosters}));
   const result = spawnSync("zstd", ["-q","-c"], {input:raw});
   assert.equal(result.status,0,result.stderr?.toString());
   const compressedCards = result.stdout;
@@ -264,6 +264,39 @@ test("the neutral release serves Cinema files even when its tag represents a dif
   assert.deepEqual(h.calls.filter(url => url.startsWith(directory)),[
     artifact.manifest.cards.url,artifact.manifest.snapshot.url,
   ]);
+});
+
+test("Home limits artwork before enrichment and keeps the selected posters and full pages", async () => {
+  const recent = {id: 31, name: "Recent", slug: "recent", type: "movie",
+    images: [{type: "poster", lang: "it", url: poster("live-recent")}]};
+  const tail = {id: 32, name: "Tail", slug: "tail", type: "movie",
+    images: [{type: "poster", lang: "it", url: poster("tail")}]};
+  const h = harness(withCards(fixture("first"), [
+    ["31","https://image.tmdb.org/t/p/original/recent.jpg"], ["12",poster("wrong")],
+  ]));
+  const ctx = h.context();
+  const original = ctx.axios.get;
+  const details = [];
+  ctx.axios.get = async (url, opts) => {
+    if (url.includes("/browse/") || url.includes("/search?")) return {data:{titles:[source,recent,tail]}};
+    if (/\/titles\/(31|32)-/.test(url)) {
+      details.push(url);
+      return {data:inertia({title:tail})};
+    }
+    return original(url, opts);
+  };
+  const home = await direct.getPosts({...args,limit:2,providerContext:ctx});
+  assert.deepEqual(home.map(post => post.image),[poster("first"),"https://image.tmdb.org/t/p/w500/recent.jpg"]);
+  const row = centerCatalog.catalog.find(item => item.title === "Film e serie · Di tendenza");
+  const fromCenter = await center.getPosts({...args,filter:row.filter,limit:2,providerContext:ctx});
+  assert.deepEqual(fromCenter.map(post => post.image),home.map(post => post.image));
+  assert.deepEqual(details,[]);
+  const archive = await direct.getPosts({...args,page:2,providerContext:ctx});
+  assert.deepEqual(archive.slice(0,2),home);
+  assert.equal(archive[2].image,poster("tail"));
+  assert(details.some(url => url.includes("/32-")));
+  const search = await direct.getSearchPosts({...args,limit:1,searchQuery:"film",providerContext:ctx});
+  assert.deepEqual(search,archive);
 });
 
 test("unindexed cards and Info use Cinema priorities and share the selected poster", async () => {

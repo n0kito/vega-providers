@@ -528,6 +528,24 @@ StreamingUnity accepts optional catalog hints scoped to the provider title ID.
 Episode hints use the provider episode ID and can additionally verify the source
 title. Clients without catalog support continue to use the live provider.
 
+To refresh posters for recent Cinema titles between full catalog exports, build
+the provider bundles and run:
+
+```sh
+node scripts/refresh-cinema-images.js NEW_OUTPUT_DIRECTORY
+```
+
+The script uses the current artwork selection for the first 30 cards in each
+of the Latest, Trending, and Top 10 rows. It writes a new
+`cinema-images.json.zst` and its checksums alongside it. The supplemental
+posters apply only to titles absent from the full catalog. Publish the
+refreshed image asset and update its pointer together with the other assets in
+the catalog release. The full catalog can reuse the same verified bytes.
+
+The optional third argument takes a JSON file with the same three rows of
+posts resolved by Vega. Use it when the publishing host and the Android app
+receive different artwork responses from upstream.
+
 #### AnimeUnity CX compatibility
 
 AnimeUnity and the corresponding StreamCenter routes read the CX public

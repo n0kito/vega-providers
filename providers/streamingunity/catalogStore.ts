@@ -12,6 +12,7 @@ const FORMAT = "vega-cinema-streamingunity-json-v1";
 const PREFIX = "streamingunity-catalog-v1:";
 const RUNTIME = PREFIX + "runtime";
 const DAY = 24 * 60 * 60 * 1000;
+const CARDS_TTL = 6 * 60 * 60 * 1000;
 const RETRY = 5 * 60 * 1000;
 const CHUNK_SIZE = 200_000;
 const MAX_JSON_BYTES = 64 * 1024 * 1024;
@@ -137,7 +138,7 @@ async function refresh(context: ProviderContext, state: State, manifest: Manifes
 function prepareCards(context: ProviderContext, state: State) {
   return state.cardsRestore ??= restoreCards(context).then(cards => {
     state.cards = cards;
-    state.nextCardsCheck = cards ? cards.checkedAt + DAY : 0;
+    state.nextCardsCheck = cards ? cards.checkedAt + CARDS_TTL : 0;
   }).catch(() => {});
 }
 
@@ -169,7 +170,7 @@ async function prepare(context: ProviderContext, cachedOnly = false, prioritizeC
       }
       await prepareCards(context, current);
       current.cards = await refreshCards(context, spec.cards, spec.revision, spec.snapshot.url, current.cards);
-      current.nextCardsCheck = Date.now() + (current.cards.parts ? DAY : RETRY);
+      current.nextCardsCheck = Date.now() + (current.cards.parts ? CARDS_TTL : RETRY);
     }).catch(() => {
       current.nextCardsCheck = Date.now() + RETRY;
     }).finally(() => { current.cardsPending = undefined; });

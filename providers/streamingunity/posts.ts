@@ -670,9 +670,12 @@ const getLiveSearchPosts = async function ({
   }
 };
 
-export async function getPosts(args: Parameters<typeof getLivePosts>[0]): Promise<Post[]> {
+export async function getPosts(args: Parameters<typeof getLivePosts>[0] & {limit?: number}): Promise<Post[]> {
   if (args.signal?.aborted) return [];
-  return withSelectedArtwork(getLivePosts(args), args.providerContext, args.signal);
+  const {limit} = args;
+  const posts = getLivePosts(args).then(items =>
+    typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? items.slice(0, limit) : items);
+  return withSelectedArtwork(posts, args.providerContext, args.signal);
 }
 
 export async function getSearchPosts(args: Parameters<typeof getLiveSearchPosts>[0]): Promise<Post[]> {
