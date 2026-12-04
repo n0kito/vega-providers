@@ -3,14 +3,14 @@
   "schemaVersion": 1,
   "revision": "421fe5abae0eb0d6e18d88193c58945f2058125fd76f18ca196ec6f480b9ed57",
   "snapshot": {
-    "url": "https://github.com/n0kito/vega-providers/releases/download/streamingunity-catalog-421fe5abae0eb0d6e18d8819/streamingunity-catalog.json.zst",
+    "url": "https://github.com/n0kito/vega-providers/releases/download/catalogs-6588afa3889539a4bb5f/cinema-catalog.json.zst",
     "compression": "zstd",
     "bytes": 5765912,
     "sha256": "9ea70fc591ad69e368b080cc3cf0ccdd1b4bf6b47ea076cff44b41f352a5a4d8",
     "uncompressedBytes": 23294621
   },
   "cards": {
-    "url": "https://github.com/n0kito/vega-providers/releases/download/streamingunity-catalog-421fe5abae0eb0d6e18d8819/streamingunity-cards.json.zst",
+    "url": "https://github.com/n0kito/vega-providers/releases/download/catalogs-6588afa3889539a4bb5f/cinema-images.json.zst",
     "compression": "zstd",
     "bytes": 496400,
     "sha256": "8ea4cf2dc1b3e8728c8ce2b9412af9b6707e1e3779146ab2a7614675db12ee7b",
