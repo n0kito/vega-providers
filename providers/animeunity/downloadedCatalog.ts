@@ -2,6 +2,7 @@ import { ProviderContext } from "../types";
 import { checksum, decodeCatalogUtf8, decompressCatalog, yieldToUi } from "../streamingunity/catalogProcessing";
 import { getProviderRuntimeCache } from "./mappings/runtimeCache";
 import type { AniBridgeTarget } from "./mappings/types";
+import type { CatalogSeasonLayout } from "./catalogSeasons";
 
 import {clearImageIndex, findCatalogArtwork, refreshImageIndex, restoreImageIndex, type ImageIndexView} from "./imageIndex";
 
@@ -29,6 +30,7 @@ export type AnimeCatalogWork = {
   episodes: EpisodeMapping[];
   reviewed?: { tmdb?: Reviewed[]; tvdb?: Reviewed[] };
   externalMetadata?: MetadataOverride;
+  seasonLayout?: CatalogSeasonLayout;
 };
 export type CatalogAsset = { url: string; compression: string; bytes: number; sha256: string; uncompressedBytes: number };
 type Manifest = {
@@ -75,7 +77,7 @@ function safeImage(url: unknown) {
   }
 }
 
-async function parseCatalog(json: string): Promise<Map<string, Bucket>> {
+export async function parseCatalog(json: string): Promise<Map<string, Bucket>> {
   const c = JSON.parse(json);
   if (c?.format !== FORMAT || c.schemaVersion !== 1 || c.origins?.["animeunity:site"] !== "https://animeunity.cv") {
     throw new Error("Invalid AnimeUnity catalog schema");
@@ -144,6 +146,19 @@ async function parseCatalog(json: string): Promise<Map<string, Bucket>> {
     if (!work || !rule || typeof rule !== "object") continue;
     if (kind === "reviewedExternalMappings") work.reviewed = rule as AnimeCatalogWork["reviewed"];
     if (kind === "externalMetadata") work.externalMetadata = rule as MetadataOverride;
+  }
+  if (c.tables?.animeunity_season_layouts) {
+    for (const [rawId, episodeCount, tmdbId, groups] of rows<[string, number, number, CatalogSeasonLayout["groups"]]>(
+      "animeunity_season_layouts", "source_id,episode_count,tmdb_id,groups")) {
+      const id = Number(rawId);
+      if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(episodeCount) || episodeCount <= 0 ||
+          !Number.isSafeInteger(tmdbId) || tmdbId <= 0 || !Array.isArray(groups)) {
+        throw new Error("Invalid AnimeUnity season layout");
+      }
+      const bucket = buckets.get(bucketId(id));
+      const work = bucket?.[id];
+      if (bucket && work) bucket[id] = {...work, seasonLayout: {episodeCount, tmdbId, groups}};
+    }
   }
   if (!buckets.size) throw new Error("Empty AnimeUnity catalog");
   return buckets;
