@@ -3,11 +3,13 @@ const cheerio = require("cheerio");
 
 const {getPosts} = require("../dist/animeunity/posts");
 const {getMeta, getArtwork} = require("../dist/animeunity/meta");
-const {getEpisodeInventory, getSeriesEpisodeInventory} = require("../dist/animeunity/episodes");
+const {getEpisodes, getEpisodeInventory, getSeriesEpisodeInventory} = require("../dist/animeunity/episodes");
+const {getCxEpisodeRange} = require("../dist/animeunity/cxEpisodes");
 const {getStream} = require("../dist/animeunity/stream");
 const {resolveAnimeUnityOrigin} = require("../dist/animeunity/sourceOrigin");
 const {getMeta: getStreamCenterMeta} = require("../dist/streamcenter/meta");
 const {
+  getEpisodes: getStreamCenterEpisodes,
   getEpisodeInventory: getStreamCenterInventory,
   getSeriesEpisodeInventory: getStreamCenterSeriesInventory,
 } = require("../dist/streamcenter/episodes");
@@ -135,9 +137,19 @@ async function run() {
     [host + "/anime/5308-one-piece-movie", "https://img.animeunity.cx/recommended.jpg"],
   ]);
   assert.match(info.linkList[0].episodesLink, /\|ita$/);
+  const isTitleRequest = url => url === host + "/anime/12-title";
+  const beforeEpisodeLoads = requests.length;
+  const loadedSeasons = await Promise.all([1, 2, 3].map(() =>
+    getEpisodes({url: info.linkList[0].episodesLink, providerContext: ctx})));
+  assert.ok(loadedSeasons.every(episodes => episodes.length === 1 && episodes[0].link === "50573"));
+  assert.equal(requests.slice(beforeEpisodeLoads).filter(isTitleRequest).length, 0);
   const streamCenter = await getStreamCenterMeta({link, providerContext: ctx});
   assert.deepEqual(streamCenter.related, info.related);
   assert.deepEqual(streamCenter.recommendations, info.recommendations);
+  const beforeWrappedEpisodes = requests.length;
+  const wrappedSeason = await getStreamCenterEpisodes({url: streamCenter.linkList[0].episodesLink, providerContext: ctx});
+  assert.equal(wrappedSeason[0].animeunity.groupId, 1205);
+  assert.equal(requests.slice(beforeWrappedEpisodes).filter(isTitleRequest).length, 0);
   const hero = await getMeta({link, providerContext: ctx, purpose: "hero"});
   assert.deepEqual(hero.related, []);
   assert.equal(hero.recommendations, undefined);
@@ -260,6 +272,7 @@ async function testParallelInventoryPages() {
   let running = 0;
   let peak = 0;
   let inconsistent = false;
+  let titleReads = 0;
   const inventory = start => ({
     episodes: rows.slice(start - 1, start + 23),
     total: rows.length, start, offset: 1, tab_size: 24,
@@ -270,6 +283,7 @@ async function testParallelInventoryPages() {
     axios: {get: async url => {
       const request = new URL(url);
       if (request.pathname === "/anime/12-title") {
+        titleReads++;
         return {data: title("Anime", {anime, loadedEpisodes: inventory(1)})};
       }
       const start = Number(request.searchParams.get("start"));
@@ -287,6 +301,24 @@ async function testParallelInventoryPages() {
   assert.deepEqual(result.seasons.flatMap(season => season.episodes.map(item => item.episodeNumber)),
     rows.map(row => row.seq_number_start));
   assert.equal(peak, 3);
+  rows.push({...rows.at(-1), id: 2093, number: "93", seq_number_start: 93, seq_number_end: 93});
+  const refreshed = await getCxEpisodeRange("https://animeunity.cv", {animeId: 12, start: 13, end: 22}, providerContext);
+  assert.equal(titleReads, 2);
+  assert.equal(refreshed.info.episodes_count, 93);
+  assert.deepEqual(refreshed.rows.map(row => row.sourceStart), rows.slice(12, 22).map(row => row.seq_number_start));
+  rows.push({...rows.at(-1), id: 2094, number: "94", seq_number_start: 94, seq_number_end: 94});
+  const newlyAvailable = await getCxEpisodeRange("https://animeunity.cv", {animeId: 12, start: 94, end: 94}, providerContext);
+  assert.equal(titleReads, 3);
+  assert.deepEqual(newlyAvailable.rows.map(row => row.sourceStart), [94]);
+  const normalNow = Date.now;
+  try {
+    Date.now = () => normalNow() + 61_000;
+    assert.deepEqual((await getCxEpisodeRange("https://animeunity.cv", {animeId: 12, start: 94, end: 94}, providerContext)).rows,
+      newlyAvailable.rows);
+    assert.equal(titleReads, 4);
+  } finally {
+    Date.now = normalNow;
+  }
   inconsistent = true;
   await assert.rejects(getSeriesEpisodeInventory({urls, providerContext}), /changed the inventory/);
   assert.equal(running, 0);

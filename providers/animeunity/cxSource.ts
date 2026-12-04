@@ -2,6 +2,7 @@ import { ProviderContext } from "../types";
 import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { readInertia } from "./sourceOrigin";
 import { legacyAliases } from "./cxLegacyAliases";
+import { getProviderRuntimeCache } from "./mappings/runtimeCache";
 
 export type CxVideo = {
   id: number;
@@ -28,6 +29,19 @@ type CxInventory = {
   total: number;
   tab_size: number;
 };
+
+type CxTitleSnapshot = {props: any; inventory: CxInventory};
+type CxTitleCacheEntry = {
+  pending: Promise<CxTitleSnapshot>;
+  snapshot?: CxTitleSnapshot;
+  expiresAt: number;
+};
+
+const CX_TITLE_CACHE_KEY = "animeunity:cx-title-snapshots";
+const CX_TITLE_TTL_MS = 60_000;
+const CX_TITLE_CACHE_LIMIT = 12;
+
+export class CxInventoryChangedError extends Error {}
 
 export const isPositiveId = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -79,6 +93,60 @@ export async function getCxTitle(
     throw new Error("Invalid AnimeUnity title response");
   }
   return page.props;
+}
+
+/** Share verified title data between independently bundled Info and episode modules. */
+export function getCxTitleSnapshot(
+  origin: string,
+  animeId: number,
+  context: ProviderContext,
+  {slug = "", requiredEnd, stale, fresh = false}: {
+    slug?: string; requiredEnd?: number; stale?: CxTitleSnapshot; fresh?: boolean;
+  } = {},
+): Promise<CxTitleSnapshot> {
+  const runtime = getProviderRuntimeCache(context);
+  const cache = (runtime.get(CX_TITLE_CACHE_KEY) as Map<string, CxTitleCacheEntry> | undefined)
+    ?? new Map<string, CxTitleCacheEntry>();
+  runtime.set(CX_TITLE_CACHE_KEY, cache);
+  const key = `${origin}/${animeId}`;
+  const cached = cache.get(key);
+  const inventory = cached?.snapshot?.inventory;
+  if (cached && (!cached.snapshot || (!fresh && cached.snapshot !== stale && cached.expiresAt > Date.now() &&
+      (requiredEnd === undefined || !inventory || requiredEnd < inventory.offset + inventory.total)))) {
+    cache.delete(key);
+    cache.set(key, cached);
+    return cached.pending;
+  }
+  // Both the requested and canonical paths can point to the same snapshot.
+  for (const [cachedKey, entry] of cache) {
+    if (entry === cached) cache.delete(cachedKey);
+  }
+
+  const pending = getCxTitle(origin, animeId, context, slug).then(({
+    anime, loadedEpisodes, relatedAnimes, recommendedAnimes,
+  }) => {
+    const snapshot = {
+      props: {anime, loadedEpisodes, relatedAnimes, recommendedAnimes},
+      inventory: readCxInventory(loadedEpisodes),
+    };
+    entry.snapshot = snapshot;
+    entry.expiresAt = Date.now() + CX_TITLE_TTL_MS;
+    const canonicalKey = `${origin}/${anime.id}`;
+    if (cache.get(key) === entry && legacyAliases[animeId]?.[0] === anime.id && !cache.has(canonicalKey)) {
+      cache.set(canonicalKey, entry);
+    }
+    for (const [cachedKey, cachedEntry] of cache) {
+      if (cache.size <= CX_TITLE_CACHE_LIMIT) break;
+      if (cachedEntry.snapshot && cachedEntry !== entry) cache.delete(cachedKey);
+    }
+    return snapshot;
+  }).catch(error => {
+    if (cache.get(key) === entry) cache.delete(key);
+    throw error;
+  });
+  const entry: CxTitleCacheEntry = {pending, expiresAt: 0};
+  cache.set(key, entry);
+  return pending;
 }
 
 export function cxSlugFromLink(link: string): string {
@@ -161,7 +229,7 @@ export async function getCxEpisodes(
     );
     if (page.start !== cursor || page.total !== initial.total ||
         page.offset !== initial.offset || page.tab_size !== initial.tab_size) {
-      throw new Error("AnimeUnity changed the inventory during pagination");
+      throw new CxInventoryChangedError("AnimeUnity changed the inventory during pagination");
     }
     return page;
   };
@@ -179,7 +247,7 @@ export async function getCxEpisodes(
         if (episode.seq_number_end >= begin && episode.seq_number_start <= last) {
           const previous = records.get(episode.id);
           if (previous && JSON.stringify(previous) !== JSON.stringify(episode)) {
-            throw new Error("AnimeUnity changed an episode during pagination");
+            throw new CxInventoryChangedError("AnimeUnity changed an episode during pagination");
           }
           records.set(episode.id, episode);
         }

@@ -152,7 +152,7 @@ export const getEpisodeInventory = async ({
   }
   const baseHost = await resolveAnimeUnityOrigin(providerContext);
   if (isCxSource(baseHost)) {
-    const {rows} = await getCxEpisodeRange(baseHost, request, providerContext);
+    const {rows} = await getCxEpisodeRange(baseHost, request, providerContext, true);
     return {
       complete: true,
       episodes: cxInventoryEpisodes(rows),
