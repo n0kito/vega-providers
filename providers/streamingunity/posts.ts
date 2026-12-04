@@ -1,6 +1,6 @@
 import { Post, ProviderContext } from "../types";
 import { applyArtworkToCard } from "./liveArtwork";
-import { loadCatalog } from "./catalogStore";
+import { loadCardCatalog, loadCatalog } from "./catalogStore";
 import { readArtworkQuality } from "./artworkQuality";
 import {
   DEFAULT_CDN_URL,
@@ -681,12 +681,14 @@ export async function getSearchPosts(args: Parameters<typeof getLiveSearchPosts>
 }
 
 async function withSelectedArtwork(live: Promise<Post[]>, context: ProviderContext, signal?: AbortSignal) {
-  const [posts, quality] = await Promise.all([
-    live, readArtworkQuality(context), loadCatalog(context, true, {ids: [], cardsOnly: true}),
+  const [posts, quality, cards] = await Promise.all([
+    live, readArtworkQuality(context), loadCardCatalog(context),
   ]);
-  if (signal?.aborted || !posts.length) return [];
-  const catalog = await loadCatalog(context, true, {ids: posts.map(post => extractTitleId(post.link)), cardsOnly: true});
   if (signal?.aborted) return [];
+  const catalog = cards ?? await loadCatalog(context, true, {
+    ids: posts.map(post => extractTitleId(post.link)), cardsOnly: true,
+  });
+  if (signal?.aborted || !posts.length) return [];
   const decorated = await Promise.all(posts.map(post =>
     applyArtworkToCard(post, liveSources.get(post), context, catalog, quality, signal)));
   return signal?.aborted ? [] : decorated;

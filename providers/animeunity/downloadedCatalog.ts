@@ -8,7 +8,7 @@ import {clearImageIndex, findCatalogArtwork, refreshImageIndex, restoreImageInde
 
 const FORMAT = "vega-unified-anime-json-v1";
 const MANIFEST_URL = "https://raw.githubusercontent.com/n0kito/vega-providers/main/catalogs/animeunity/index-manifest.json";
-const ASSET = /^https:\/\/github\.com\/n0kito\/vega-providers\/releases\/download\/streamingunity-catalog-[a-f0-9]{12,64}\/anime-catalog\.json\.zst$/;
+const ASSET = /^https:\/\/github\.com\/n0kito\/vega-providers\/releases\/download\/(?:catalogs|streamingunity-catalog)-[a-f0-9]{12,64}\/anime-catalog\.json\.zst$/;
 const PREFIX = "animeunity:unified-catalog-v1:";
 const HASH = /^[a-f0-9]{64}$/;
 const DAY = 24 * 60 * 60 * 1000;

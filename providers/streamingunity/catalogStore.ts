@@ -2,6 +2,7 @@ import { strToU8 } from "fflate";
 import { ProviderContext, ProviderKvStore } from "../types";
 import { getProviderRuntimeCache } from "../animeunity/mappings/runtimeCache";
 import { CatalogIndex, parseCatalog } from "./catalogIndex";
+import { CardView, refreshCards, restoreCards } from "./catalogCards";
 import { checksum, decodeCatalogUtf8, decompressCatalog, yieldToUi } from "./catalogProcessing";
 import { ACTIVE, CatalogSelection, Snapshot, SnapshotView, deleteSnapshot, readSnapshot, saveSnapshot,
   validSnapshot } from "./catalogPersistence";
@@ -16,11 +17,13 @@ const CHUNK_SIZE = 200_000;
 const MAX_JSON_BYTES = 64 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
-const ASSET_URL = /^https:\/\/github\.com\/n0kito\/vega-providers\/releases\/download\/streamingunity-catalog-([a-f0-9]{12,64})\/streamingunity-catalog\.json\.zst$/;
+const ASSET_URL = /^https:\/\/github\.com\/n0kito\/vega-providers\/releases\/download\/catalogs-[a-f0-9]{12,64}\/cinema-catalog\.json\.zst$/;
+const LEGACY_ASSET_URL = /^https:\/\/github\.com\/n0kito\/vega-providers\/releases\/download\/streamingunity-catalog-([a-f0-9]{12,64})\/streamingunity-catalog\.json\.zst$/;
 
 type Manifest = {
   revision: string;
   snapshot: { url: string; bytes: number; sha256: string; uncompressedBytes: number };
+  cards?: unknown;
 };
 type Legacy = { revision: string; key: string; chunks: number; checkedAt: number };
 type State = {
@@ -28,6 +31,11 @@ type State = {
   nextCheck: number;
   restoring?: Promise<void>;
   pending?: Promise<SnapshotView>;
+  lastError?: unknown;
+  cards?: CardView;
+  cardsRestore?: Promise<void>;
+  cardsPending?: Promise<void>;
+  nextCardsCheck: number;
 };
 
 const validSize = (value: number, max: number) => Number.isSafeInteger(value) && value > 0 && value <= max;
@@ -36,9 +44,12 @@ function parseManifest(value: unknown): Manifest {
   const manifest = value as Manifest & { format?: string; schemaVersion?: number;
     snapshot?: Manifest["snapshot"] & {compression?: string} };
   const snapshot = manifest?.snapshot;
-  const tag = ASSET_URL.exec(snapshot?.url || "")?.[1];
+  const url = snapshot?.url || "";
+  const legacyTag = LEGACY_ASSET_URL.exec(url)?.[1];
+  const validUrl = ASSET_URL.test(url) || (!!legacyTag && typeof manifest?.revision === "string" &&
+    manifest.revision.startsWith(legacyTag));
   if (manifest?.format !== FORMAT || manifest.schemaVersion !== 1 || !HASH.test(manifest.revision) ||
-      !snapshot || !tag || !manifest.revision.startsWith(tag) || snapshot.compression !== "zstd" ||
+      !snapshot || !validUrl || snapshot.compression !== "zstd" ||
       !HASH.test(snapshot.sha256) || !validSize(snapshot.bytes, MAX_ARCHIVE_BYTES) ||
       !validSize(snapshot.uncompressedBytes, MAX_JSON_BYTES)) {
     throw new Error("Invalid StreamingUnity catalog manifest");
@@ -88,8 +99,7 @@ async function removeLegacy(store: ProviderKvStore, legacy: Legacy) {
   }
 }
 
-async function refresh(context: ProviderContext, state: State): Promise<SnapshotView> {
-  const manifest = parseManifest((await context.axios.get(MANIFEST_URL, { timeout: 12_000 })).data);
+async function refresh(context: ProviderContext, state: State, manifest: Manifest): Promise<SnapshotView> {
   const previous = state.view;
   if (previous?.active.revision === manifest.revision) {
     const active = { ...previous.active, checkedAt: Date.now() };
@@ -124,14 +134,19 @@ async function refresh(context: ProviderContext, state: State): Promise<Snapshot
   return view;
 }
 
-export async function loadCatalog(context: ProviderContext, required = false,
-  selection?: CatalogSelection, cachedOnly = false): Promise<CatalogIndex | undefined> {
+function prepareCards(context: ProviderContext, state: State) {
+  return state.cardsRestore ??= restoreCards(context).then(cards => {
+    state.cards = cards;
+    state.nextCardsCheck = cards ? cards.checkedAt + DAY : 0;
+  }).catch(() => {});
+}
+
+async function prepare(context: ProviderContext, cachedOnly = false, prioritizeCards = false) {
   if (context.metadataTasks || !context.kvStore?.get || !context.kvStore?.set) return;
-  if (selection && !selection.ids.length && !required) return;
   const cache = getProviderRuntimeCache(context);
   let state = cache.get(RUNTIME) as State | undefined;
   if (!state) {
-    state = { nextCheck: 0 };
+    state = { nextCheck: 0, nextCardsCheck: 0 };
     state.restoring = restore(context, state).catch(() => {});
     cache.set(RUNTIME, state);
   }
@@ -140,17 +155,57 @@ export async function loadCatalog(context: ProviderContext, required = false,
     await current.restoring;
     current.restoring = undefined;
   }
-  if (!cachedOnly && !current.pending && current.nextCheck <= Date.now()) {
-    current.pending = refresh(context, current).catch(error => {
+  if (prioritizeCards) await prepareCards(context, current);
+  const now = Date.now();
+  if (!cachedOnly && !current.pending && !current.cardsPending &&
+      (current.nextCheck <= now || (prioritizeCards && current.nextCardsCheck <= now))) {
+    current.lastError = undefined;
+    const manifest = context.axios.get(MANIFEST_URL, {timeout: 12_000}).then(({data}) => parseManifest(data));
+    const cardsPending = manifest.then(async spec => {
+      if (spec.cards === undefined) {
+        current.cards = undefined;
+        current.nextCardsCheck = Date.now() + DAY;
+        return;
+      }
+      await prepareCards(context, current);
+      current.cards = await refreshCards(context, spec.cards, spec.revision, spec.snapshot.url, current.cards);
+      current.nextCardsCheck = Date.now() + (current.cards.parts ? DAY : RETRY);
+    }).catch(() => {
+      current.nextCardsCheck = Date.now() + RETRY;
+    }).finally(() => { current.cardsPending = undefined; });
+    current.cardsPending = cardsPending;
+    current.pending = manifest.then(async spec => {
+      if (prioritizeCards && spec.cards !== undefined) {
+        await cardsPending;
+        await yieldToUi();
+      }
+      return refresh(context, current, spec);
+    }).catch(error => {
+      current.lastError = error;
       current.nextCheck = Date.now() + RETRY;
       throw error;
     }).finally(() => { current.pending = undefined; });
     void current.pending.catch(() => {});
   }
+  return current;
+}
+
+export async function loadCardCatalog(context: ProviderContext): Promise<CatalogIndex | undefined> {
+  const current = await prepare(context, false, true);
+  if (!current) return;
+  if (!current.cards && !current.view) await current.cardsPending;
+  return current.cards?.index;
+}
+
+export async function loadCatalog(context: ProviderContext, required = false,
+  selection?: CatalogSelection, cachedOnly = false): Promise<CatalogIndex | undefined> {
+  if (selection && !selection.ids.length && !required) return;
+  const current = await prepare(context, cachedOnly);
+  if (!current) return;
   let view: SnapshotView | undefined;
   try {
     view = current.view ?? (cachedOnly ? undefined : await current.pending);
-    if (!view) throw new Error("StreamingUnity catalog temporarily unavailable");
+    if (!view) throw current.lastError ?? new Error("StreamingUnity catalog temporarily unavailable");
     view.readers++;
     return await readSnapshot(context.kvStore, view, selection);
   } catch (error) {

@@ -12,13 +12,17 @@ const {loadAnimeCatalogWork} = require("../dist/animeunity/downloadedCatalog");
 const {catalogEpisodeMapping, resolveCatalogMapping} = require("../dist/animeunity/catalogMetadata");
 const {resolveAniBridgeEpisodeMappings} = require("../dist/animeunity/mappings");
 const manifest = require("../catalogs/animeunity/index-manifest.json");
+const {format, schemaVersion, revision, snapshot} = manifest;
+const fullOnlyManifest = {format, schemaVersion, revision, snapshot};
+const releaseBase = "https://github.com/n0kito/vega-providers/releases/download/";
+const legacyUrl = releaseBase + "streamingunity-catalog-6588afa3889539a4bb5f/anime-catalog.json.zst";
+const neutralUrl = releaseBase + "catalogs-6588afa3889539a4bb5f/anime-catalog.json.zst";
 const hash = data => createHash("sha256").update(data).digest("hex");
-const format = manifest.format;
 const poster = "https://image.tmdb.org/t/p/original/poster.jpg";
 const logo = "https://image.tmdb.org/t/p/original/logo.png";
 const url = "https://animeunity.cv/anime/456-title";
 
-function compressedFixture(posterUrl = poster) {
+function compressedFixture(posterUrl = poster, snapshotUrl = legacyUrl) {
   const table = (columns, rows) => ({columns: columns.split(","), rows});
   const tables = {
     provider_titles: table("work_id,provider,source_id,path,audio,availability,episode_resolution", [
@@ -51,8 +55,8 @@ function compressedFixture(posterUrl = poster) {
   const raw = Buffer.from(JSON.stringify({format, schemaVersion:1, origins:{"animeunity:site":"https://animeunity.cv"},
     counts:Object.fromEntries(Object.entries(tables).map(([name,value])=>[name,value.rows.length])), tables}));
   const archive = execFileSync("zstd", ["-q","-c"], {input:raw});
-  return {archive, spec:{...manifest,revision:hash(raw),
-    snapshot:{...manifest.snapshot,bytes:archive.length,sha256:hash(archive),uncompressedBytes:raw.length}}};
+  return {archive, spec:{...fullOnlyManifest,revision:hash(raw),
+    snapshot:{...manifest.snapshot,url:snapshotUrl,bytes:archive.length,sha256:hash(archive),uncompressedBytes:raw.length}}};
 }
 
 function context(spec, archive, saved = new Map(), corrupt = false) {
@@ -151,7 +155,7 @@ test("Home and search return the selected poster on the card and preserve unreso
 
 test("real release asset is compatible with the runtime index", {skip:!actual}, async () => {
   const archive = fs.readFileSync(actual);
-  const {providerContext,requests} = context(manifest,archive);
+  const {providerContext,requests} = context(fullOnlyManifest,archive);
   const work = await loadAnimeCatalogWork(providerContext,5667);
   assert.ok(work?.artwork.poster);
   assert.ok(work.targets.length > 0);
@@ -163,8 +167,8 @@ test("real release asset is compatible with the runtime index", {skip:!actual}, 
   assert.equal(special?.reviewed.tvdb[0].id,483427);
 });
 
-function imageFixture(posterUrl = poster) {
-  const {spec, archive} = compressedFixture(posterUrl);
+function imageFixture(posterUrl = poster, snapshotUrl = legacyUrl) {
+  const {spec, archive} = compressedFixture(posterUrl, snapshotUrl);
   const raw = Buffer.from(JSON.stringify({
     format:"vega-animeunity-images-v1",revision:spec.revision,titles:{"456":{
       ids:[["anilist","21","direct"],["mal","22","direct"],["mal","23","direct"]],
@@ -201,6 +205,15 @@ function imageFixture(posterUrl = poster) {
   }
   return {spec, archive, image, imageUrl, makeContext};
 }
+
+test("the neutral release serves both anime assets", async () => {
+  const {makeContext,imageUrl} = imageFixture(poster,neutralUrl);
+  const {providerContext,requests} = makeContext(new Map());
+  const artwork = await getArtwork({link:url,fields:["poster"],providerContext});
+  assert.equal(artwork.poster,poster);
+  assert.ok(await loadAnimeCatalogWork(providerContext,456));
+  assert.deepEqual(requests.slice(1),[imageUrl,neutralUrl]);
+});
 
 test("AnimeUnity and StreamCenter Home show indexed artwork before the shared full download finishes", {timeout: 5000}, async () => {
   const {spec, archive, imageUrl, makeContext} = imageFixture();

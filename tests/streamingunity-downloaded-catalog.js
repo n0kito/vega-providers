@@ -29,6 +29,9 @@ const {loadCatalog} = require("../dist/streamingunity/catalogStore");
 const {workHints, catalogEpisodeHints} = require("../dist/streamingunity/catalogIndex");
 const {parseStreamingUnityPlaybackLink} = require("../dist/streamingunity/playback");
 const publicManifest = require("../catalogs/streamingunity/index-manifest.json");
+const {cards: publicCards, ...legacyManifest} = publicManifest;
+const releaseBase = "https://github.com/n0kito/vega-providers/releases/download/";
+const cardAsset = url => /\/(?:cinema-images|streamingunity-cards)\.json\.zst$/.test(url);
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const poster = name => "https://images.example/" + name + ".webp";
 const source = {id: 12, name: "Serie live", slug: "serie", type: "tv", plot: "Trama live",
@@ -63,9 +66,25 @@ function fixture(name, image = poster(name)) {
   assert.equal(result.status, 0, result.stderr.toString());
   const compressed = result.stdout;
   const revision = sha(raw);
-  return {compressed, raw, manifest: {...publicManifest, revision, snapshot: {...publicManifest.snapshot,
-    url: publicManifest.snapshot.url.replace(/\/streamingunity-catalog-[a-f0-9]+\//, `/streamingunity-catalog-${revision.slice(0,12)}/`),
+  return {compressed, raw, manifest: {...legacyManifest, revision, snapshot: {...publicManifest.snapshot,
+    url: releaseBase + `streamingunity-catalog-${revision.slice(0,12)}/streamingunity-catalog.json.zst`,
     bytes: compressed.length, sha256: sha(compressed), uncompressedBytes: raw.length}}};
+}
+
+function withCards(artifact = fixture("first")) {
+  const {revision, snapshot} = artifact.manifest;
+  const full = JSON.parse(artifact.raw);
+  const image = full.tables.artwork.rows.find(row => row[1] === "poster")[2];
+  const raw = Buffer.from(JSON.stringify({format:"vega-cinema-streamingunity-cards-v1",
+    schemaVersion:1, revision, cards:[["12",1,"Serie locale",image]]}));
+  const result = spawnSync("zstd", ["-q","-c"], {input:raw});
+  assert.equal(result.status,0,result.stderr?.toString());
+  const compressedCards = result.stdout;
+  return {...artifact, compressedCards, manifest:{...artifact.manifest, cards:{
+    url:snapshot.url.replace("streamingunity-catalog.json.zst","streamingunity-cards.json.zst"),
+    compression:"zstd", bytes:compressedCards.length, sha256:sha(compressedCards),
+    uncompressedBytes:raw.length, uncompressedSha256:sha(raw),
+  }}};
 }
 
 const signal = new AbortController().signal;
@@ -84,7 +103,7 @@ async function until(predicate) {
 function harness(initial = fixture("first"), store = new Map()) {
   let artifact = initial;
   const calls = [], reads = [], digests = [];
-  const controls = {hold: undefined, corrupt: false, failWrite: false};
+  const controls = {hold: undefined, corrupt: false, corruptCards: false, failWrite: false};
   function context() {
     return {
       getBaseUrl: async () => "https://streamingunity.test", commonHeaders: {}, cheerio,
@@ -113,6 +132,11 @@ function harness(initial = fixture("first"), store = new Map()) {
       axios: {get: async (url, options) => {
         calls.push(url);
         if (url.endsWith("/index-manifest.json")) return {data:artifact.manifest};
+        if (cardAsset(url)) {
+          assert.equal(options.responseType,"arraybuffer");
+          const bytes = artifact.compressedCards;
+          return {data:Uint8Array.from(controls.corruptCards ? Buffer.alloc(bytes.length) : bytes).buffer};
+        }
         if (url.endsWith(".json.zst")) {
           assert.equal(options.responseType,"arraybuffer");
           if (controls.hold) await controls.hold;
@@ -137,7 +161,7 @@ function harness(initial = fixture("first"), store = new Map()) {
   return {context,store,calls,reads,digests,controls,use(value) { artifact = value; }};
 }
 
-test("both Home catalogues wait for one verified download and reuse it on restart", async () => {
+test("legacy manifests keep Home on the verified full catalog and reuse it on restart", async () => {
   const h = harness();
   let release;
   h.controls.hold = new Promise(resolve => { release = resolve; });
@@ -160,10 +184,86 @@ test("both Home catalogues wait for one verified download and reuse it on restar
   h.reads.length = 0;
   const later = await direct.getPosts({...args,providerContext:h.context()});
   assert.equal(later[0].image,poster("first"));
-  assert.equal(h.calls.filter(url => url.endsWith("/index-manifest.json")).length,1);
+  assert.equal(h.calls.filter(url => url.endsWith("/index-manifest.json")).length,2);
+  assert.equal(h.calls.filter(url => url.endsWith("streamingunity-catalog.json.zst")).length,1);
   assert.equal(h.digests.length, 2);
   assert.ok(h.reads.some(key => /:c\d+:\d+$/.test(key)));
   assert.ok(!h.reads.some(key => /:w\d+:\d+$/.test(key)));
+});
+
+test("both Homes publish the selected cards before the full catalog is available", async () => {
+  const h = harness(withCards());
+  let release;
+  h.controls.hold = new Promise(resolve => { release = resolve; });
+  const ctx = h.context();
+  const row = centerCatalog.catalog.find(item => item.title === "Film e serie · Di tendenza");
+  try {
+    const [directRows, centerRows] = await Promise.all([
+      direct.getPosts({...args,providerContext:ctx}),
+      center.getPosts({...args,providerValue:"streamcenter",filter:row.filter,providerContext:ctx}),
+    ]);
+    for (const result of [directRows,centerRows]) {
+      assert.equal(result[0].image,poster("first"));
+      assert.equal(result[0].title,"Serie locale");
+    }
+    assert.equal(h.store.has(activeKey),false);
+    await until(() => h.calls.some(url => url.endsWith("streamingunity-catalog.json.zst")));
+    assert.equal(h.calls.filter(url => url.endsWith("streamingunity-cards.json.zst")).length,1);
+    assert.equal(h.calls.filter(url => url.endsWith("/index-manifest.json")).length,1);
+    release();
+    await until(() => h.store.has(activeKey));
+    const before = h.calls.length;
+    const restored = await direct.getPosts({...args,providerContext:h.context()});
+    assert.deepEqual(restored,directRows);
+    assert.equal(h.calls.slice(before).filter(url => url.includes("github")).length,0);
+    assert.equal(h.calls.filter(url => url.endsWith("streamingunity-catalog.json.zst")).length,1);
+  } finally { release(); }
+});
+
+test("a corrupt card index uses the authoritative full catalog and a broken full download leaves cards usable", async () => {
+  const fallback = harness(withCards());
+  fallback.controls.corruptCards = true;
+  const rows = await direct.getPosts({...args,providerContext:fallback.context()});
+  assert.equal(rows[0].image,poster("first"));
+  assert.equal(fallback.store.has("streamingunity-cards-v1:active"),false);
+  assert.equal(fallback.store.has(activeKey),true);
+
+  const cardsOnly = harness(withCards());
+  cardsOnly.controls.corrupt = true;
+  const context = cardsOnly.context();
+  assert.equal((await direct.getPosts({...args,providerContext:context}))[0].image,poster("first"));
+  await assert.rejects(loadCatalog(context,true),/Invalid compressed StreamingUnity catalog/);
+  assert.equal(cardsOnly.store.has(activeKey),false);
+  assert.equal((await direct.getPosts({...args,providerContext:context}))[0].image,poster("first"));
+});
+
+test("a fresh full-only cache discovers the newly published card index without reimporting the full catalog", async () => {
+  const saved = fixture("first");
+  const h = harness(saved);
+  await loadCatalog(h.context(),true);
+  const previous = h.store.get(activeKey);
+  h.use(withCards(saved));
+  const context = h.context();
+  assert.equal((await direct.getPosts({...args,providerContext:context}))[0].image,poster("first"));
+  await until(() => h.store.has("streamingunity-cards-v1:active"));
+  assert.equal(h.store.get(activeKey).key,previous.key);
+  assert.equal(h.calls.filter(url => url.endsWith("streamingunity-catalog.json.zst")).length,1);
+  assert.equal(h.calls.filter(url => url.endsWith("streamingunity-cards.json.zst")).length,1);
+});
+
+test("the neutral release serves Cinema files even when its tag represents a different revision", async () => {
+  const artifact = withCards();
+  const directory = releaseBase + "catalogs-6588afa3889539a4bb5f/";
+  artifact.manifest.snapshot.url = directory + "cinema-catalog.json.zst";
+  artifact.manifest.cards.url = directory + "cinema-images.json.zst";
+  const h = harness(artifact);
+  const ctx = h.context();
+  const rows = await direct.getPosts({...args,providerContext:ctx});
+  assert.equal(rows[0].image,poster("first"));
+  assert.equal(workHints(await loadCatalog(ctx,true),"12").artwork.poster,poster("first"));
+  assert.deepEqual(h.calls.filter(url => url.startsWith(directory)),[
+    artifact.manifest.cards.url,artifact.manifest.snapshot.url,
+  ]);
 });
 
 test("unindexed cards and Info use Cinema priorities and share the selected poster", async () => {
@@ -328,8 +428,10 @@ test("direct and StreamCenter details use corrected IDs, posters and mapped epis
 test("the released Zstandard catalog works in the bundled Vega evaluator", {
   skip: process.env.STREAMINGUNITY_TEST_RELEASE !== "1",
 }, async () => {
-  const response = await axios.get(publicManifest.snapshot.url,{responseType:"arraybuffer",timeout:60_000});
-  const h = harness({manifest:publicManifest,compressed:response.data});
+  assert.ok(publicCards?.url);
+  const [response, cards] = await Promise.all([publicManifest.snapshot,publicCards]
+    .map(asset => axios.get(asset.url,{responseType:"arraybuffer",timeout:60_000})));
+  const h = harness({manifest:publicManifest,compressed:response.data,compressedCards:cards.data});
   const ctx = h.context();
   assert.ok((await direct.getPosts({...args,providerContext:ctx})).length);
   const index = await loadCatalog(ctx,true);
@@ -337,5 +439,5 @@ test("the released Zstandard catalog works in the bundled Vega evaluator", {
   assert.ok(Object.keys(h.store.get(activeKey).shards).length > 1);
   const restored = await loadCatalog(h.context(),true);
   assert.equal(restored.titles.size,index.titles.size);
-  assert.equal(h.calls.filter(url => url.endsWith(".json.zst")).length,1);
+  assert.equal(h.calls.filter(url => url.endsWith(".json.zst")).length,2);
 });
