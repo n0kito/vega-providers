@@ -98,6 +98,25 @@ test("snapshot serves AnimeUnity and StreamCenter, persists and respects reviewe
 
 const actual = process.env.VEGA_ANIME_CATALOG_TEST_FILE;
 
+test("literal artwork URLs and the general URL parser retain the existing HTTPS validation", async () => {
+  const cases = [
+    ["https://image.tmdb.org/t/p/original/poster.jpg", true],
+    ["https://artworks.thetvdb.com/banners/posters/cover.jpg", true],
+    ["https://image.tmdb.org/t/p/original/poster.jpg?width=300", true],
+    ["https://cdn.test/background.jpg", true],
+    ["https://image.tmdb.org@cdn.test/poster.jpg", false],
+    ["https://user:pass@artworks.thetvdb.com/cover.jpg", false],
+    ["http://image.tmdb.org/t/p/original/poster.jpg", false],
+    ["https://", false],
+  ];
+  for (const [imageUrl, accepted] of cases) {
+    const {spec, archive} = compressedFixture(imageUrl);
+    const work = await loadAnimeCatalogWork(context(spec, archive).providerContext, 456);
+    assert.ok(work);
+    assert.equal(work.artwork.poster?.url, accepted ? imageUrl : undefined);
+  }
+});
+
 test("Home and search return the selected poster on the card and preserve unresolved cards", async () => {
   const {spec, archive} = compressedFixture();
   const {providerContext, requests} = context(spec, archive);

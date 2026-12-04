@@ -16,6 +16,7 @@ const RETRY = 5 * 60 * 1000;
 const MAX_ARCHIVE = 32 * 1024 * 1024;
 const MAX_RAW = 64 * 1024 * 1024;
 const CHUNK = 150_000;
+const DIRECT_ARTWORK = /^https:\/\/(?:image\.tmdb\.org|artworks\.thetvdb\.com)\/[a-zA-Z0-9_/.%-]+$/;
 
 type Role = "poster" | "background_neutral" | "background_localized" | "logo";
 type Image = { url: string; source: string };
@@ -68,8 +69,10 @@ function parseManifest(data: unknown): Manifest {
 }
 
 function safeImage(url: unknown) {
+  if (typeof url !== "string") return false;
+  // These literal HTTPS authorities and paths cannot contain credentials.
+  if (DIRECT_ARTWORK.test(url)) return true;
   try {
-    if (typeof url !== "string") return false;
     const value = new URL(url);
     return value.protocol === "https:" && !value.username && !value.password;
   } catch {
