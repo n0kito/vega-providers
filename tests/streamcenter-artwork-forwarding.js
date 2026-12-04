@@ -12,11 +12,16 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
 const artworkCalls = [];
+const trailerCalls = [];
 const modules = {
   "../animeunity/meta": {
     getArtwork: async (args) => {
       artworkCalls.push(args);
       return { poster: "https://image.tmdb.org/t/p/w300/poster.jpg", resolved: true };
+    },
+    getTrailer: async args => {
+      trailerCalls.push(args);
+      return "https://www.youtube.com/watch?v=OnePiece_X1";
     },
   },
   "../streamingunity/meta": {},
@@ -61,6 +66,15 @@ new Function("require", "exports", compiled)(
   });
   assert.deepStrictEqual(streamingResult, { resolved: false });
   assert.strictEqual(artworkCalls.length, 1);
+  const animeLink = routing.encodeRoute("meta", "animeunity", {url: sourceLink});
+  const cinemaLink = routing.encodeRoute("meta", "streamingunity", {url: "https://streamingunity.example/it/titles/42-example"});
+  const info = {imdbId: "tt0388629", type: "series"};
+  assert.strictEqual(moduleExports.supportsTrailerLookup(animeLink), true);
+  assert.strictEqual(moduleExports.supportsTrailerLookup(cinemaLink), false);
+  assert.strictEqual(await moduleExports.getTrailer({link: animeLink, info, providerContext}),
+    "https://www.youtube.com/watch?v=OnePiece_X1");
+  assert.strictEqual(await moduleExports.getTrailer({link: cinemaLink, info, providerContext}), undefined);
+  assert.deepStrictEqual(trailerCalls, [{info, providerContext}]);
   console.log("StreamCenter artwork forwarding: OK");
 })().catch((error) => {
   console.error(error);

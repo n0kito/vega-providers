@@ -91,6 +91,7 @@ const testStreamingUnityOverlap = async () => {
 };
 
 const testAnimeUnityOverlap = async () => {
+  let trailerCalls = 0;
   let releaseRelated;
   const relatedGate = new Promise((resolve) => { releaseRelated = resolve; });
   let sawRelated;
@@ -133,11 +134,15 @@ const testAnimeUnityOverlap = async () => {
         }
         return { data: "<html><head><title>Fixture</title></head><body></body></html>" };
       },
-      post: async () => ({ data: { data: { Media: { trailer: null } } } }),
+      post: async () => {
+        trailerCalls++;
+        return { data: { data: { Media: { trailer: null } } } };
+      },
     },
   };
   const result = getAnimeMeta({
     link: "https://animeunity.test/anime/99-fixture",
+    deferTrailer: true,
     providerContext,
   });
   try {
@@ -152,6 +157,8 @@ const testAnimeUnityOverlap = async () => {
   assert.strictEqual(info.related.length, 1);
   assert.strictEqual(info.related[0].title, "Related fixture");
   assert(info.linkList.length > 0);
+  assert.strictEqual(trailerCalls, 0);
+  assert.strictEqual(info.trailers, undefined);
 };
 
 (async () => {

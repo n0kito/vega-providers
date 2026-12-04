@@ -3,6 +3,7 @@ import {
   getContentInventory as getAnimeContentInventory,
   getArtwork as getAnimeArtwork,
   getMeta as getAnimeMeta,
+  getTrailer as getAnimeTrailer,
 } from "../animeunity/meta";
 import {
   getContentInventory as getStreamingContentInventory,
@@ -40,11 +41,13 @@ export const getMeta = function ({
   link,
   provider,
   purpose = "full",
+  deferTrailer = false,
   providerContext,
 }: {
   link: string;
   provider: string;
   purpose?: "full" | "hero";
+  deferTrailer?: boolean;
   providerContext: ProviderContext;
 }): Promise<Info> {
   const route = resolveMetaRoute(link);
@@ -52,7 +55,7 @@ export const getMeta = function ({
 
   const infoPromise =
     route.source === "animeunity"
-      ? getAnimeMeta({ link: route.data.url, purpose, providerContext })
+      ? getAnimeMeta({ link: route.data.url, purpose, deferTrailer, providerContext })
       : getStreamingMeta({
           link: route.data.url,
           provider,
@@ -61,6 +64,11 @@ export const getMeta = function ({
         });
   return infoPromise.then((info) => wrapInfo(info, route.source));
 };
+
+export const supportsTrailerLookup = (link: string) => resolveMetaRoute(link)?.source === "animeunity";
+
+export const getTrailer = ({link, info, providerContext}: Parameters<typeof getAnimeTrailer>[0] & {link: string}) =>
+  supportsTrailerLookup(link) ? getAnimeTrailer({info, providerContext}) : Promise.resolve(undefined);
 
 /** Lazy artwork recovery for StreamCenter's AnimeUnity routes. */
 export const getArtwork = ({

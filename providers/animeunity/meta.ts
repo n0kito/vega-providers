@@ -11,7 +11,7 @@ import { DEFAULT_HEADERS, TIMEOUTS } from "./config";
 import { isCxSource, resolveAnimeUnityOrigin } from "./sourceOrigin";
 import { cxLanguageFromLink, cxLegacyLanguage, cxSlugFromLink, getCxTitle, normalizeCxTitle } from "./cxSource";
 import { AnimeUnityArtwork, resolveAniZipArtwork } from "./artwork";
-import { resolveAnimeUnityCinemetaMetadata } from "./cinemeta";
+import { resolveAnimeUnityCinemetaMetadata, resolveAnimeUnityCinemetaTrailer } from "./cinemeta";
 import { resolveAnimeUnityTrailer } from "./trailers";
 import {
   buildAniBridgeExtra,
@@ -207,13 +207,29 @@ async function resolveTitleCards(
   });
 }
 
+export async function getTrailer({info, providerContext}: {
+  info: Pick<Info, "imdbId" | "type" | "extra">;
+  providerContext: ProviderContext;
+}): Promise<string | undefined> {
+  const {imdbId, type, extra} = info;
+  const {anilistId, malId, anilistIds, malIds} = extra?.ids || {};
+  const trailer = await resolveAnimeUnityCinemetaTrailer({providerContext, imdbId, isMovie: type === "movie"});
+  return trailer || resolveAnimeUnityTrailer({
+    axios: providerContext.axios,
+    anilistId: anilistId || anilistIds?.[0],
+    malId: malId || malIds?.[0],
+  });
+}
+
 export const getMeta = async function ({
   link,
   purpose = "full",
+  deferTrailer = false,
   providerContext,
 }: {
   link: string;
   purpose?: "full" | "hero";
+  deferTrailer?: boolean;
   providerContext: ProviderContext;
 }): Promise<Info> {
   try {
@@ -265,13 +281,14 @@ export const getMeta = async function ({
           isCxSource(baseHost)
             ? resolveTitleCards(mapRelatedBase(info.recommendations, baseHost), axios, baseHost)
             : undefined,
-          resolveAnimeUnityTrailer({
-            axios,
-            anilistId: providerIds.anilistId,
-            malId: providerIds.malId,
-          }),
         ]));
     const mappingResolution = await mappingPromise;
+    const trailerPromise = purpose === "full" && !deferTrailer
+      ? captureAsync(getTrailer({
+          info: {type: metaPayload.isMovie ? "movie" : "series", imdbId: mappingResolution.imdbId || "", extra: metaPayload.extra},
+          providerContext,
+        }))
+      : undefined;
     const seasonLinksPromise = captureAsync(resolveSeasonMappedLinks({
       animeId,
       baseHost,
@@ -376,7 +393,8 @@ export const getMeta = async function ({
     if (supplementalResult && "error" in supplementalResult) {
       throw supplementalResult.error;
     }
-    const [related, recommendations, trailer] = supplementalResult?.value || [[], undefined, undefined];
+    const [related, recommendations] = supplementalResult?.value || [[], undefined];
+    const trailer = (await trailerPromise)?.value;
     const artwork = selectTmdbPreferredArtwork({
       tmdb: tmdbMetadata,
       tvdb: tvdbMetadata,
