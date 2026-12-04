@@ -77,7 +77,7 @@ export async function getCxEpisodeRanges(
   }
   const result: Array<ReturnType<typeof episodeRows>> = requests.map(() => []);
   for (const block of blocks) {
-    const episodes = await getCxEpisodes(origin, anime, inventory, context, block.start, block.end);
+    const episodes = await getCxEpisodes(origin, anime, inventory, context, block.start, block.end, undefined, 3);
     const rows = episodeRows(episodes, anime, language, unified);
     for (const window of block.windows) {
       result[window.index] = rows.filter(row => row.sourceEnd >= window.start && row.sourceStart <= window.end);

@@ -251,5 +251,46 @@ async function testSeriesInventory() {
   }), undefined);
 }
 
-run().then(testSeriesInventory).then(() => console.log("AnimeUnity CX migration: OK"))
+async function testParallelInventoryPages() {
+  const rows = Array.from({length: 92}, (_, index) => {
+    const number = index + 1;
+    return {...episode, id: 2000 + number, number: String(number),
+      seq_number_start: number, seq_number_end: number};
+  });
+  let running = 0;
+  let peak = 0;
+  let inconsistent = false;
+  const inventory = start => ({
+    episodes: rows.slice(start - 1, start + 23),
+    total: rows.length, start, offset: 1, tab_size: 24,
+  });
+  const providerContext = {
+    cheerio, animeUnityUnifiedEpisodes: true,
+    getBaseUrl: async () => "https://animeunity.cv",
+    axios: {get: async url => {
+      const request = new URL(url);
+      if (request.pathname === "/anime/12-title") {
+        return {data: title("Anime", {anime, loadedEpisodes: inventory(1)})};
+      }
+      const start = Number(request.searchParams.get("start"));
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise(resolve => setImmediate(resolve));
+      running--;
+      const page = inventory(start);
+      if (inconsistent && start === 13) page.total++;
+      return {data: page};
+    }},
+  };
+  const urls = ["12|1|46", "12|47|92"];
+  const result = await getSeriesEpisodeInventory({urls, providerContext});
+  assert.deepEqual(result.seasons.flatMap(season => season.episodes.map(item => item.episodeNumber)),
+    rows.map(row => row.seq_number_start));
+  assert.equal(peak, 3);
+  inconsistent = true;
+  await assert.rejects(getSeriesEpisodeInventory({urls, providerContext}), /changed the inventory/);
+  assert.equal(running, 0);
+}
+
+run().then(testSeriesInventory).then(testParallelInventoryPages).then(() => console.log("AnimeUnity CX migration: OK"))
   .catch(error => { console.error(error); process.exitCode = 1; });

@@ -147,6 +147,7 @@ export async function getCxEpisodes(
   start: number,
   end: number,
   signal?: AbortSignal,
+  pageConcurrency = 1,
 ) {
   if (!initial.total) return [];
   const begin = Math.max(initial.offset, start);
@@ -154,7 +155,7 @@ export async function getCxEpisodes(
   if (last < begin) return [];
   const records = new Map<number, CxEpisode>();
   const advance = Math.max(1, initial.tab_size - 12);
-  for (let cursor = begin; cursor <= last; cursor += advance) {
+  const loadPage = async (cursor: number) => {
     const page = cursor === initial.start ? initial : readCxInventory(
       await getCxJson(origin, "/api/anime/" + animeId + "/episodes?start=" + cursor, context, signal),
     );
@@ -162,16 +163,28 @@ export async function getCxEpisodes(
         page.offset !== initial.offset || page.tab_size !== initial.tab_size) {
       throw new Error("AnimeUnity changed the inventory during pagination");
     }
-    for (const episode of page.episodes) {
-      if (episode.seq_number_end >= begin && episode.seq_number_start <= last) {
-        const previous = records.get(episode.id);
-        if (previous && JSON.stringify(previous) !== JSON.stringify(episode)) {
-          throw new Error("AnimeUnity changed an episode during pagination");
+    return page;
+  };
+  let cursor = begin;
+  while (cursor <= last) {
+    const batch: Array<Promise<CxInventory>> = [];
+    for (let i = 0; i < pageConcurrency && cursor <= last; i++) {
+      batch.push(loadPage(cursor));
+      cursor = cursor + initial.tab_size - 1 >= last ? last + 1 : cursor + advance;
+    }
+    // Let the batch settle before the caller can retry an inconsistent inventory.
+    for (const result of await Promise.allSettled(batch)) {
+      if (result.status === "rejected") throw result.reason;
+      for (const episode of result.value.episodes) {
+        if (episode.seq_number_end >= begin && episode.seq_number_start <= last) {
+          const previous = records.get(episode.id);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(episode)) {
+            throw new Error("AnimeUnity changed an episode during pagination");
+          }
+          records.set(episode.id, episode);
         }
-        records.set(episode.id, episode);
       }
     }
-    if (cursor + page.tab_size - 1 >= last) break;
   }
   return [...records.values()].sort((a, b) =>
     a.seq_number_start - b.seq_number_start || a.seq_number_end - b.seq_number_end || a.id - b.id);
