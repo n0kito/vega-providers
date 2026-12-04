@@ -32,7 +32,7 @@ import { buildTmdbSeasonEpisodeLinks, getOfflineSeasonLayout } from "./seasonLin
 import { fetchAnimeUnityEpisodeRecords } from "./episodeRecords";
 import { resolveAnimeLogoFallback } from "./logoFallback";
 import { hasConflictingArtworkTargets, verifyArtworkTargets } from "./artworkTargetValidation";
-import { loadAnimeCatalogWork } from "./downloadedCatalog";
+import { loadAnimeCatalogArtwork, loadAnimeCatalogWork } from "./downloadedCatalog";
 import type { AnimeCatalogWork } from "./downloadedCatalog";
 import { catalogArtwork, resolveCatalogMapping } from "./catalogMetadata";
 
@@ -556,16 +556,17 @@ type ArtworkRequest = {
 export const getArtwork = async (request: ArtworkRequest) => {
   const {link, fields = ["poster"], providerContext, failedUrls = []} = request;
   const animeId = extractAnimeId(link);
-  const catalog = animeId && /^https:\/\/(?:www\.)?animeunity\.cv\//i.test(link)
-    ? await loadAnimeCatalogWork(providerContext, animeId) : undefined;
-  if (!catalog) return getLiveArtwork(request);
+  if (!animeId || !/^https:\/\/(?:www\.)?animeunity\.cv\//i.test(link)) return getLiveArtwork(request);
+  const artwork = await loadAnimeCatalogArtwork(providerContext, animeId);
+  if (!artwork) return getLiveArtwork(request);
   const saved = Object.fromEntries(fields.flatMap(field => {
-    const value = catalogArtwork(catalog, field, failedUrls, request.imageSize);
+    const value = catalogArtwork(artwork, field, failedUrls, request.imageSize);
     return value ? [[field, value.url]] : [];
   }));
   const missing = fields.filter(field => !saved[field]);
   if (!missing.length) return {...saved, resolved: true};
-  const live = await getLiveArtwork({...request, fields: missing}, catalog);
+  const catalog = await loadAnimeCatalogWork(providerContext, animeId);
+  const live = await getLiveArtwork({...request, fields: missing}, catalog ?? artwork);
   return {...live, ...saved, resolved: live.resolved || Object.keys(saved).length > 0};
 };
 

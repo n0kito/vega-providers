@@ -3,6 +3,8 @@ import { checksum, decodeCatalogUtf8, decompressCatalog, yieldToUi } from "../st
 import { getProviderRuntimeCache } from "./mappings/runtimeCache";
 import type { AniBridgeTarget } from "./mappings/types";
 
+import {clearImageIndex, findCatalogArtwork, refreshImageIndex, restoreImageIndex, type ImageIndexView} from "./imageIndex";
+
 const FORMAT = "vega-unified-anime-json-v1";
 const MANIFEST_URL = "https://raw.githubusercontent.com/n0kito/vega-providers/main/catalogs/animeunity/index-manifest.json";
 const ASSET = /^https:\/\/github\.com\/n0kito\/vega-providers\/releases\/download\/streamingunity-catalog-[a-f0-9]{12,64}\/anime-catalog\.json\.zst$/;
@@ -28,14 +30,23 @@ export type AnimeCatalogWork = {
   reviewed?: { tmdb?: Reviewed[]; tvdb?: Reviewed[] };
   externalMetadata?: MetadataOverride;
 };
+export type CatalogAsset = { url: string; compression: string; bytes: number; sha256: string; uncompressedBytes: number };
 type Manifest = {
   format: string; schemaVersion: number; revision: string;
-  snapshot: { url: string; compression: string; bytes: number; sha256: string; uncompressedBytes: number };
+  snapshot: CatalogAsset;
+  images?: unknown;
 };
 type Bucket = Record<string, AnimeCatalogWork>;
 type Snapshot = { revision: string; checkedAt: number; key: string; buckets: Record<string, number> };
 type View = { snapshot: Snapshot; reads: Map<string, Promise<Bucket>> };
-type State = { view?: View; restore?: Promise<void>; pending?: Promise<View>; nextCheck: number };
+type State = {
+  view?: View;
+  images?: ImageIndexView;
+  restore?: Promise<void>;
+  imagesPending?: Promise<void>;
+  pending?: Promise<View>;
+  nextCheck: number;
+};
 
 const size = (n: unknown, max: number) => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n <= max;
 const bucketId = (id: number) => String(Math.floor(id / 32));
@@ -174,8 +185,7 @@ async function removeSnapshot(context: ProviderContext, snapshot: Snapshot) {
   }
 }
 
-async function refresh(context: ProviderContext, state: State) {
-  const manifest = parseManifest((await context.axios.get(MANIFEST_URL, {timeout: 12_000})).data);
+async function refresh(context: ProviderContext, state: State, manifest: Manifest) {
   const old = state.view;
   if (old?.snapshot.revision === manifest.revision) {
     old.snapshot.checkedAt = Date.now();
@@ -225,39 +235,91 @@ async function prepareAnimeCatalog(context: ProviderContext) {
   if (!state) {
     state = {nextCheck: 0};
     const current = state;
-    current.restore = context.kvStore.get<Snapshot>(PREFIX + "active").then(saved => {
-      if (!validSnapshot(saved)) return;
-      current.view = {snapshot: saved, reads: new Map()};
-      current.nextCheck = saved.checkedAt + DAY;
-    }).catch(() => {});
+    current.restore = Promise.all([
+      context.kvStore.get<Snapshot>(PREFIX + "active").catch(() => undefined),
+      restoreImageIndex(context).catch(() => undefined),
+    ]).then(([saved, images]) => {
+      if (validSnapshot(saved)) {
+        current.view = {snapshot: saved, reads: new Map()};
+        current.nextCheck = saved.checkedAt + DAY;
+      }
+      current.images = images;
+      if (images && images.revision !== current.view?.snapshot.revision) current.nextCheck = 0;
+    });
     cache.set(PREFIX, current);
   }
   const current = state;
   await current.restore;
   current.restore = undefined;
   if (!current.pending && current.nextCheck <= Date.now()) {
-    current.pending = refresh(context, current).then(view => {
+    const manifest = context.axios.get(MANIFEST_URL, {timeout: 12_000}).then(({data}) => parseManifest(data));
+    let imageFailed = false;
+    current.imagesPending = manifest.then(async spec => {
+      if (spec.images === undefined) {
+        const previous = current.images;
+        current.images = undefined;
+        if (previous) await clearImageIndex(context, previous).catch(() => {});
+      } else {
+        try {
+          current.images = await refreshImageIndex(context, spec.images, spec.revision, current.images);
+        } catch {
+          imageFailed = true;
+        }
+      }
+    });
+    current.pending = (async () => {
+      const spec = await manifest;
+      await current.imagesPending;
+      if (current.images?.revision === spec.revision) await yieldToUi();
+      return refresh(context, current, spec);
+    })().then(view => {
       current.view = view;
-      current.nextCheck = view.snapshot.checkedAt + DAY;
+      current.nextCheck = imageFailed ? Date.now() + RETRY : view.snapshot.checkedAt + DAY;
       return view;
     }).catch(error => {
       current.nextCheck = Date.now() + RETRY;
       throw error;
-    }).finally(() => { current.pending = undefined; });
+    }).finally(() => {
+      current.pending = undefined;
+      current.imagesPending = undefined;
+    });
+    void current.imagesPending.catch(() => {});
     void current.pending.catch(() => {});
   }
   return current;
 }
 
-export async function warmAnimeCatalog(context: ProviderContext): Promise<void> {
+async function prepareArtwork(context: ProviderContext) {
   const state = await prepareAnimeCatalog(context);
-  if (!state?.view) await state?.pending?.catch(() => undefined);
+  if (!state?.images && !state?.view) {
+    await state?.imagesPending?.catch(() => {});
+    if (!state?.images) await state?.pending?.catch(() => {});
+  }
+  return state;
+}
+
+export async function warmAnimeCatalogArtwork(context: ProviderContext): Promise<void> {
+  await prepareArtwork(context);
+}
+
+export async function loadAnimeCatalogArtwork(context: ProviderContext, animeId: number) {
+  if (!Number.isSafeInteger(animeId) || animeId <= 0) return;
+  const state = await prepareArtwork(context);
+  if (!state) return;
+  if (state.images && (!state.view || state.images.revision === state.view.snapshot.revision)) {
+    return findCatalogArtwork(state.images, animeId);
+  }
+  return readCatalogWork(context, state, animeId);
 }
 
 export async function loadAnimeCatalogWork(context: ProviderContext, animeId: number): Promise<AnimeCatalogWork | undefined> {
   if (!Number.isSafeInteger(animeId) || animeId <= 0) return;
   const current = await prepareAnimeCatalog(context);
   if (!current) return;
+  return readCatalogWork(context, current, animeId);
+}
+
+async function readCatalogWork(context: ProviderContext, current: State, animeId: number): Promise<AnimeCatalogWork | undefined> {
   const view = current.view;
   try {
     const active = view ?? await current.pending;

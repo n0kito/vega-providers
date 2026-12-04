@@ -18,7 +18,7 @@ const poster = "https://image.tmdb.org/t/p/original/poster.jpg";
 const logo = "https://image.tmdb.org/t/p/original/logo.png";
 const url = "https://animeunity.cv/anime/456-title";
 
-function compressedFixture() {
+function compressedFixture(posterUrl = poster) {
   const table = (columns, rows) => ({columns: columns.split(","), rows});
   const tables = {
     provider_titles: table("work_id,provider,source_id,path,audio,availability,episode_resolution", [
@@ -27,7 +27,7 @@ function compressedFixture() {
       ["work-3","animeunity","457","/anime/457-title",["jpn"],"present","snapshot"],
     ]),
     artwork: table("work_id,role,url,source,language", [
-      ["work-1","poster",poster,"tmdb","it"],["work-1","logo",logo,"tmdb","it"],
+      ["work-1","poster",posterUrl,"tmdb","it"],["work-1","logo",logo,"tmdb","it"],
       ["work-1","background_neutral","https://cdn.test/background.jpg","tvdb","xx"],
     ]),
     work_ids: table("work_id,service,external_id,association", [
@@ -142,4 +142,139 @@ test("real release asset is compatible with the runtime index", {skip:!actual}, 
   }
   const special = await loadAnimeCatalogWork(providerContext,7655);
   assert.equal(special?.reviewed.tvdb[0].id,483427);
+});
+
+function imageFixture(posterUrl = poster) {
+  const {spec, archive} = compressedFixture(posterUrl);
+  const raw = Buffer.from(JSON.stringify({
+    format:"vega-animeunity-images-v1",revision:spec.revision,titles:{"456":{
+      ids:[["anilist","21","direct"],["mal","22","direct"],["mal","23","direct"]],
+      artwork:{poster:{url:posterUrl,source:"tmdb"},logo:{url:logo,source:"tmdb"},
+        background_neutral:{url:"https://cdn.test/background.jpg",source:"tvdb"}},
+      reviewed:{tmdb:1,tvdb:0},
+    }},
+  }));
+  const image = execFileSync("zstd",["-q","-c"],{input:raw});
+  const imageUrl = spec.snapshot.url.replace("anime-catalog.json.zst","anime-images.json.zst");
+  const release = {...spec,images:{url:imageUrl,compression:"zstd",bytes:image.length,sha256:hash(image),
+    uncompressedBytes:raw.length,uncompressedSha256:hash(raw)}};
+
+  function makeContext(saved, {imageData = image, beforeFull, offline = false} = {}) {
+    const entry = context(release,archive,saved);
+    const baseGet = entry.providerContext.axios.get;
+    entry.providerContext.getBaseUrl = async () => "https://animeunity.cv";
+    entry.providerContext.axios.get = async url => {
+      if (url.startsWith("https://animeunity.cv/api/archive?")) return {data:{data:[{
+        id:456,slug:"title",title:"Anime",images:{poster:"https://img.animeunity.cx/live.jpg"},
+      }]}};
+      if (offline) {
+        entry.requests.push(url);
+        throw new Error("Offline");
+      }
+      if (url === imageUrl) {
+        entry.requests.push(url);
+        return {data:imageData};
+      }
+      if (url === spec.snapshot.url && beforeFull) await beforeFull();
+      return baseGet(url);
+    };
+    return entry;
+  }
+  return {spec, archive, image, imageUrl, makeContext};
+}
+
+test("AnimeUnity and StreamCenter Home show indexed artwork before the shared full download finishes", {timeout: 5000}, async () => {
+  const {spec, archive, imageUrl, makeContext} = imageFixture();
+  const saved = new Map();
+  let releaseFull;
+  let startFull;
+  const fullGate = new Promise(resolve => {releaseFull = resolve;});
+  const fullStarted = new Promise(resolve => {startFull = resolve;});
+  const first = makeContext(saved,{beforeFull:()=>{startFull();return fullGate;}});
+  const args = {page:1,providerContext:first.providerContext};
+  const expectedPoster = poster.replace("/original/","/w300/");
+  const expected = await loadAnimeCatalogWork(context(spec,archive).providerContext,456);
+  try {
+    const [anime, center] = await Promise.all([
+      getPosts({...args,filter:"archive",providerValue:"animeunity"}),
+      getStreamCenterPosts({...args,filter:encodeFilterRoute("animeunity","archive"),providerValue:"streamcenter"}),
+    ]);
+    for (const posts of [anime,center]) {
+      assert.equal(posts[0].image,expectedPoster);
+      assert.equal(posts[0].posterResolved,true);
+      assert.equal(posts[0].artworkHints.anilistId,21);
+    }
+    await fullStarted;
+    assert.equal(first.requests.length,2);
+    assert.equal(first.requests[1],imageUrl);
+    const artwork = await getArtwork({link:url,fields:["poster","logo"],providerContext:first.providerContext});
+    assert.deepEqual(artwork,{poster,logo,resolved:true});
+
+    const pending = Promise.all([456,456,457].map(id=>loadAnimeCatalogWork(first.providerContext,id)));
+    releaseFull();
+    assert.deepEqual(await pending,[expected,expected,undefined]);
+    assert.deepEqual(first.requests.slice(1),[imageUrl,spec.snapshot.url]);
+  } finally {
+    releaseFull();
+  }
+
+  const offline = makeContext(saved,{offline:true});
+  assert.deepEqual(await loadAnimeCatalogWork(offline.providerContext,456),expected);
+  assert.deepEqual(await getArtwork({link:url,fields:["poster","logo"],providerContext:offline.providerContext}),
+    {poster,logo,resolved:true});
+  assert.equal(offline.requests.length,0);
+});
+
+test("corrupt image index falls back to the full catalog", async () => {
+  const {spec, image, imageUrl, makeContext} = imageFixture();
+  const fallback = makeContext(new Map(),{imageData:Buffer.alloc(image.length)});
+  const posts = await getPosts({filter:"archive",page:1,providerValue:"animeunity",providerContext:fallback.providerContext});
+  assert.equal(posts[0].image,poster.replace("/original/","/w300/"));
+  assert.equal(posts[0].posterResolved,true);
+  assert.deepEqual(fallback.requests.slice(1),[imageUrl,spec.snapshot.url]);
+});
+
+test("a failed full download leaves the verified index usable", async () => {
+  const {makeContext} = imageFixture();
+  const saved = new Map();
+  const first = makeContext(saved,{beforeFull:()=>{throw new Error("Full catalog unavailable");}});
+  assert.equal(await loadAnimeCatalogWork(first.providerContext,456),undefined);
+  const offline = makeContext(saved,{offline:true});
+  assert.deepEqual(await getArtwork({link:url,fields:["poster","logo"],providerContext:offline.providerContext}),
+    {poster,logo,resolved:true});
+});
+
+test("a new image index does not replace artwork from an older full catalog mid-update", {timeout: 5000}, async () => {
+  const {spec, archive} = compressedFixture();
+  const saved = new Map();
+  const installed = context(spec,archive,saved);
+  assert.ok(await loadAnimeCatalogWork(installed.providerContext,456));
+  const activeKey = "animeunity:unified-catalog-v1:active";
+  saved.set(activeKey,{...saved.get(activeKey),checkedAt:0});
+
+  const newPoster = poster.replace("poster.jpg","updated.jpg");
+  const updated = imageFixture(newPoster);
+  let releaseFull;
+  let startFull;
+  let activateFull;
+  const fullGate = new Promise(resolve => {releaseFull = resolve;});
+  const fullStarted = new Promise(resolve => {startFull = resolve;});
+  const fullActivated = new Promise(resolve => {activateFull = resolve;});
+  const {providerContext} = updated.makeContext(saved,{beforeFull:()=>{startFull();return fullGate;}});
+  const set = providerContext.kvStore.set;
+  providerContext.kvStore.set = async (key,value)=>{
+    await set(key,value);
+    if (key === activeKey) setImmediate(activateFull);
+  };
+  const request = {link:url,fields:["poster"],providerContext};
+  try {
+    assert.equal((await getArtwork(request)).poster,poster);
+    await fullStarted;
+    assert.equal((await getArtwork(request)).poster,poster);
+    releaseFull();
+    await fullActivated;
+    assert.equal((await getArtwork(request)).poster,newPoster);
+  } finally {
+    releaseFull();
+  }
 });

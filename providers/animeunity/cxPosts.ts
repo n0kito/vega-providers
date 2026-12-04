@@ -6,7 +6,7 @@ import { readInertia } from "./sourceOrigin";
 import { getProviderRuntimeCache } from "./mappings/runtimeCache";
 import { readCxFavorites } from "./cxFavorites";
 import { catalogArtwork, catalogArtworkIds } from "./catalogMetadata";
-import { loadAnimeCatalogWork, warmAnimeCatalog } from "./downloadedCatalog";
+import { loadAnimeCatalogArtwork, warmAnimeCatalogArtwork } from "./downloadedCatalog";
 import { extractAnimeId } from "./parsers/meta";
 
 const orders: Record<string, string> = {
@@ -181,13 +181,13 @@ export async function getCxPosts(
   if (signal?.aborted) return [];
   const [posts] = await Promise.all([
     getLiveCxPosts(origin, filter, page, context, signal),
-    warmAnimeCatalog(context),
+    warmAnimeCatalogArtwork(context),
   ]);
   if (signal?.aborted || !posts.length) return [];
 
   const ids = posts.map(post => extractAnimeId(post.link));
   const works = new Map(await Promise.all([...new Set(ids)].map(async id => {
-    const work = id === null ? undefined : await loadAnimeCatalogWork(context, id);
+    const work = id === null ? undefined : await loadAnimeCatalogArtwork(context, id);
     return [id, {image: catalogArtwork(work, "poster", [], "w300")?.url, ids: catalogArtworkIds(work)}] as const;
   })));
   if (signal?.aborted) return [];

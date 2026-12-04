@@ -588,6 +588,18 @@ for the cards it displays. Details and episodes open the selected title's
 partition. Existing downloaded copies migrate locally on first use after the
 provider update.
 
+The database export mode `--format animeunity` produces the complete
+`anime-catalog.json.zst`, `anime-images.json.zst` and their manifest. Publish
+both compressed files to the release tag in the manifest URLs and copy the
+generated manifest to `catalogs/animeunity/index-manifest.json` once the assets
+are available.
+
+AnimeUnity and StreamCenter read Home posters from the verified image index.
+The provider prepares the full catalog in the background on first use, and
+Info and episodes use that catalog. Both assets are cached across restarts.
+A manifest with only the full snapshot still works, and the full catalog
+also supplies artwork if the image index is unavailable.
+
 In Vega's provider settings, StreamingUnity and StreamCenter each offer TMDB
 image size choices for posters, backgrounds, logos and episode thumbnails.
 Defaults are `w500`, `w1280`, `w300` and `w300` respectively. Refresh the page
