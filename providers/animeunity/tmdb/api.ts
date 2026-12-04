@@ -6,6 +6,7 @@ import {
   buildLogoLocalePriority,
   languageCodeFromLocale,
   pickLocalizedText,
+  TMDB_ENGLISH_LOCALE,
   TMDB_PRIMARY_LOCALE,
 } from "./locales";
 import { mergeTmdbEpisodes } from "./seasons";
@@ -389,14 +390,24 @@ export async function resolveApiMedia({
   const localized = (field: string) => pickLocalizedText(
     translations, (page) => text(page.data[field]), (page) => page.locale
   );
+  const englishSeasons = new Map(
+    rows(pages.find(page => page.locale === TMDB_ENGLISH_LOCALE)?.data.seasons)
+      .map(season => [Number(season.season_number), text(season.name)] as const)
+  );
+  const genericSeasonName = /^(?:stagione|season)\s+(\d+)$/i;
   const seasons: TmdbSeasonMetadata[] = rows(primary.seasons).flatMap((season) => {
     const seasonNumber = Number(season.season_number);
     if (!Number.isFinite(seasonNumber) || seasonNumber < 0) return [];
+    const primaryName = text(season.name);
+    const englishName = englishSeasons.get(seasonNumber);
+    // The Italian details response may supply a numbered placeholder for a named season.
+    const useEnglishName = seasonNumber > 0 && primaryName && englishName &&
+      Number(primaryName.match(genericSeasonName)?.[1]) === seasonNumber &&
+      !genericSeasonName.test(englishName);
     return [{
       seasonNumber,
-      name: text(season.name)
-        ? { value: text(season.name)!, language: TMDB_PRIMARY_LOCALE }
-        : undefined,
+      name: useEnglishName ? { value: englishName, language: TMDB_ENGLISH_LOCALE }
+        : primaryName ? { value: primaryName, language: TMDB_PRIMARY_LOCALE } : undefined,
       overview: text(season.overview)
         ? { value: text(season.overview)!, language: TMDB_PRIMARY_LOCALE }
         : undefined,

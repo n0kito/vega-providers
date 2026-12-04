@@ -4,6 +4,7 @@ const {
   resolveTmdbArtworkMetadata,
   resolveTmdbEpisodeSeasonMetadata,
   resolveTmdbMediaMetadata,
+  resolveTmdbSeasonLayout,
 } = require("../dist/animeunity/tmdb/index.js");
 
 const makeContext = (key, respond) => {
@@ -24,6 +25,45 @@ const makeContext = (key, respond) => {
 };
 
 const run = async () => {
+  const italianSeasons = [
+    { season_number: 0, name: "Speciali" },
+    { season_number: 1, name: "Saga del Mare Orientale" },
+    { season_number: 2, name: "Stagione 2" },
+    { season_number: 3, name: "Stagione 3" },
+    {
+      season_number: 23, name: "Stagione 23", overview: "Sinossi italiana",
+      episode_count: 25, air_date: "2026-04-05", poster_path: "/italian-season.jpg",
+    },
+  ];
+  const layoutContext = makeContext("fixture-key", (url, params) => {
+    if (url.endsWith("/translations")) return { translations: [] };
+    if (!url.endsWith("/tv/37854")) return;
+    const seasons = params.language === "en-US" ? [
+      { season_number: 23, name: "Elbaph", overview: "English synopsis", episode_count: 30 },
+      { season_number: 2, name: "Season 2" },
+      { season_number: 1, name: "East Blue" },
+      { season_number: 0, name: "Specials" },
+      { season_number: 24, name: "English-only season" },
+    ] : params.language === "ja-JP" ? [
+      { season_number: 23, name: "シーズン23" },
+    ] : italianSeasons;
+    return { id: 37854, original_language: "ja", seasons };
+  });
+  const layout = await resolveTmdbSeasonLayout({ providerContext: layoutContext, id: 37854 });
+  assert.deepStrictEqual(layout.map(season => [season.seasonNumber, season.name]), [
+    [0, { value: "Speciali", language: "it-IT" }],
+    [1, { value: "Saga del Mare Orientale", language: "it-IT" }],
+    [2, { value: "Stagione 2", language: "it-IT" }],
+    [3, { value: "Stagione 3", language: "it-IT" }],
+    [23, { value: "Elbaph", language: "en-US" }],
+  ]);
+  const elbaph = layout.find(season => season.seasonNumber === 23);
+  assert.deepStrictEqual(elbaph.overview, { value: "Sinossi italiana", language: "it-IT" });
+  assert.strictEqual(elbaph.episodeCount, 25);
+  assert.strictEqual(elbaph.year, 2026);
+  assert(elbaph.poster.endsWith("/italian-season.jpg"));
+  assert.strictEqual(layoutContext.calls.length, 4);
+
   for (const provider of ["animeunity", "streamingunity", "streamcenter"]) {
     const schema = await require(`../dist/${provider}/settings.js`)
       .getSettingsSchema({ providerContext: {} });
