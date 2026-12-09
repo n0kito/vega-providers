@@ -548,7 +548,10 @@ test("the released Zstandard catalog works in the bundled Vega evaluator", {
   const ctx = h.context();
   assert.ok((await direct.getPosts({...args,providerContext:ctx})).length);
   const index = await loadCatalog(ctx,true);
-  const decoded = spawnSync("zstd", ["-d","-q","-c"], {input:cards.data});
+  const decoded = spawnSync("zstd", ["-d","-q","-c"], {
+    input:cards.data, maxBuffer:publicCards.uncompressedBytes + 64 * 1024,
+  });
+  if (decoded.error) throw decoded.error;
   assert.equal(decoded.status,0,decoded.stderr?.toString());
   const listingIndex = JSON.parse(decoded.stdout);
   assert.equal(index.titles.size,listingIndex.cards.length);
