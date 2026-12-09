@@ -905,12 +905,12 @@ export const getMeta = async function ({
       "cover_mobile",
     ]);
 
-    let genres = normalizeGenres(title?.genres || []);
-    const keywords = normalizeKeywords(title?.keywords || []);
+    let genres = normalizeGenres(hints?.fields?.genres ?? title?.genres ?? []);
+    const keywords = normalizeKeywords(hints?.fields?.keywords ?? title?.keywords ?? []);
     let tags = mergeTags(genres, keywords);
 
-    let cast = normalizePeople(title?.main_actors || []);
-    const directors = normalizePeople(title?.main_directors || []);
+    let cast = normalizePeople(hints?.fields?.main_actors ?? title?.main_actors ?? []);
+    const directors = normalizePeople(hints?.fields?.main_directors ?? title?.main_directors ?? []);
     if (!genres.length && hints?.fallback?.genres) genres = hints.fallback.genres;
     if (!cast.length && hints?.fallback?.cast) cast = hints.fallback.cast;
     titleName = hints?.fields?.title ?? titleName;
@@ -1213,7 +1213,7 @@ export const getMeta = async function ({
       imdbId,
       year: year || undefined,
       runtime: runtime || undefined,
-      country: title?.country || undefined,
+      country: (hints?.fields?.country ?? title?.country) || undefined,
       director: directors[0] || hints?.fallback?.directors?.join(", ") || undefined,
       type,
       tags: tags.length > 0 ? tags : undefined,

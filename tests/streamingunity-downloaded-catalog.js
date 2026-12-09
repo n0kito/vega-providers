@@ -40,13 +40,13 @@ const source = {id: 12, name: "Serie live", slug: "serie", type: "tv", plot: "Tr
 const inertia = props => '<div id="app" data-page="' +
   JSON.stringify({props}).replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '"></div>';
 
-function fixture(name, image = poster(name)) {
+function fixture(name, image = poster(name), work) {
   const tables = {};
   const table = (key, columns, rows) => { tables[key] = {columns: columns.split(","), rows}; };
   table("works", "id,active,replaced_by,title,original_title,type,year,age", [[1,1,null,"Serie locale",null,"tv",2020,16]]);
   table("work_ids", "source,source_id,work_id", [["tmdb","33",1], ["tvdb","22",1]]);
   table("provider_titles", "work_id,title_id,path,available", [[1,"12","/it/titles/12-serie",1]]);
-  table("work_policy", "work_id,policy", [[1,{providerArtworkOnly:true, displayTitle:"Serie locale"}]]);
+  table("work_policy", "work_id,policy", [[1,{providerArtworkOnly:true, displayTitle:"Serie locale", work}]]);
   table("provider_overrides", "work_id,title_id,ids", [[1,"12",{imdb:null}]]);
   table("seasons", "work_id,number,title,year,mappings", [[1,1,null,null,null]]);
   table("episodes", "id,work_id,season,number,title", [[2,1,1,1,"Originale"]]);
@@ -354,6 +354,31 @@ test("unindexed cards and Info use Cinema priorities and share the selected post
     assert.deepEqual(info.extra.artworkCandidates.logo,[{source:"catalog",url:info.logo}]);
   }
   assert.equal(urls.filter(url => url.includes("/movie/131/images")).length, 1,"Info shares TMDB inventory and the cached poster");
+});
+
+test("reviewed catalog metadata reaches Info without replacing the live score", async () => {
+  const work = {
+    synopsis: "Sinossi italiana verificata", runtime: 28, country: "Regno Unito",
+    genres: [{name:"Commedia"}, {name:"Documentario"}], keywords: [{name:"Mockumentary"}],
+    main_actors: [{name:"Diane Morgan", character:"Philomena Cunk"}],
+    main_directors: [{name:"Christian Watt"}],
+  };
+  const h = harness(fixture("first", poster("first"), work));
+  const ctx = h.context();
+  const get = ctx.axios.get;
+  const link = "https://streamingunity.test/it/titles/12-serie";
+  ctx.axios.get = (url, options) => url === link
+    ? Promise.resolve({data:inertia({title:{...source, score:8.9}})})
+    : get(url, options);
+  const info = await directMeta.getMeta({link,provider:"streamingunity",purpose:"hero",providerContext:ctx});
+  assert.equal(info.synopsis,work.synopsis);
+  assert.equal(info.runtime,"28");
+  assert.equal(info.country,"Regno Unito");
+  assert.equal(info.rating,"8.9");
+  assert.deepEqual(info.genres,["Commedia","Documentario"]);
+  assert.deepEqual(info.tags,["Commedia","Documentario","Mockumentary"]);
+  assert.deepEqual(info.cast,["Diane Morgan"]);
+  assert.equal(info.director,"Christian Watt");
 });
 
 test("no-key TMDB lookup ignores an unlabeled backdrop and accepts a confirmed neutral one", async () => {

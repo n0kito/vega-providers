@@ -3,7 +3,19 @@ import type { EpisodeLink } from "../types";
 export type StreamingCatalogHints = {
   titleId: string;
   ids?: {tmdb?: string | number | null; tvdb?: string | number | null; imdb?: string | null};
-  fields?: {title?: string; synopsis?: string; age?: number; year?: number; runtime?: number; score?: string};
+  fields?: {
+    title?: string;
+    synopsis?: string;
+    age?: number;
+    year?: number;
+    runtime?: number;
+    score?: string;
+    country?: string;
+    genres?: {name: string}[];
+    keywords?: {name: string}[];
+    main_actors?: {name: string; character?: string}[];
+    main_directors?: {name: string}[];
+  };
   fallback?: {age?: number; genres?: string[]; cast?: string[]; directors?: string[]};
   artwork?: {poster?: string; background?: string; logo?: string};
   providerArtworkOnly?: boolean;
