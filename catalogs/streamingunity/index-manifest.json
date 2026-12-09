@@ -1,20 +1,20 @@
 {
   "format": "vega-cinema-streamingunity-json-v1",
   "schemaVersion": 1,
-  "revision": "b572d3539b4a3867f79894f45fa03fca2c5afff5ead5840908d8f220dc81c3a4",
+  "revision": "8577ac047d3e9fff484649781d1c564f0d46e5440a61c62df2925e216521258a",
   "snapshot": {
     "url": "https://github.com/n0kito/vega-providers/releases/download/catalogs-172fc4b3ec62e7b637d4/cinema-catalog.json.zst",
     "compression": "zstd",
-    "bytes": 5787084,
-    "sha256": "c484fe113a8a0f94228670c83f817593c005b7fd1241f92b76bb7421c5c8f381",
-    "uncompressedBytes": 23384425
+    "bytes": 5788027,
+    "sha256": "f18d811e605ef5ab6212169d676418cf6d177dd2c02c24ec77641adecc30d421",
+    "uncompressedBytes": 23385014
   },
   "cards": {
     "url": "https://github.com/n0kito/vega-providers/releases/download/catalogs-172fc4b3ec62e7b637d4/cinema-images.json.zst",
     "compression": "zstd",
-    "bytes": 502011,
-    "sha256": "1afca6efcb1d98df6095d3e39ee6b5c0f59653fc49b9f887459a506aaadb233c",
-    "uncompressedBytes": 1759500,
-    "uncompressedSha256": "ca3e2103d9e81610ce57cecdeadc321fa70f8cbdab323edb44e20ada10bcd004"
+    "bytes": 501999,
+    "sha256": "d586ce1a4e01e2dd15f9f3ad505b573db540e24103c5fb1b396c5669b092631c",
+    "uncompressedBytes": 1759502,
+    "uncompressedSha256": "193fdfc707c69636a23c86b6f35f4089ea743be6dc182b89edeabbb31a0b4da0"
   }
 }
