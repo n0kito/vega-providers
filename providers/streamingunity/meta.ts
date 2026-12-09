@@ -1,7 +1,8 @@
 import type { StreamingCatalogHints } from "./catalogHints";
 import { composedSeasons, withCatalogArtwork, workHints } from "./catalogIndex";
 import { applyArtworkToCard, resolveLiveArtwork } from "./liveArtwork";
-import { loadCatalog } from "./catalogStore";
+import { loadCardCatalog, loadCatalog } from "./catalogStore";
+import { groupListings, listingCatalog } from "./catalogListings";
 import { readArtworkQuality, resizeTmdbArtwork } from "./artworkQuality";
 import { ArtworkCandidate, ContentInventory, Info, Link, ProviderContext } from "../types";
 import {
@@ -1111,13 +1112,20 @@ export const getMeta = async function ({
       }
     }
     const relatedItems = buildRelated(page?.props?.sliders || [], baseUrl, cdnUrl);
-    const relatedCatalog = catalog && relatedItems?.length
-      ? await loadCatalog(providerContext, false, {ids: relatedItems.map(item => extractTitleId(item.post.link)), cardsOnly: true})
-      : undefined;
-    const related = relatedItems && (purpose === "full"
-      ? await Promise.all(relatedItems.map(({post, title}) =>
-          applyArtworkToCard(post, {title, cdnUrl}, providerContext, relatedCatalog, quality)))
-      : relatedItems.map(({post}) => withCatalogArtwork(post, relatedCatalog, quality)));
+    let related: Info["related"];
+    if (relatedItems?.length) {
+      const ids = relatedItems.map(item => extractTitleId(item.post.link));
+      if (purpose === "full") {
+        const relatedCatalog = await listingCatalog(providerContext, ids, await loadCardCatalog(providerContext));
+        const grouped = await groupListings(relatedItems, item => item.post, relatedCatalog, providerContext);
+        related = await Promise.all(grouped.map(({row, post}) => applyArtworkToCard(post,
+          extractTitleId(row.post.link) === extractTitleId(post.link) ? {title: row.title, cdnUrl} : undefined,
+          providerContext, relatedCatalog, quality)));
+      } else {
+        const relatedCatalog = catalog && await loadCatalog(providerContext, false, {ids, cardsOnly: true});
+        related = relatedItems.map(({post}) => withCatalogArtwork(post, relatedCatalog, quality));
+      }
+    }
 
     let linkList: Link[] = [];
     let episodesCount: number | undefined = undefined;

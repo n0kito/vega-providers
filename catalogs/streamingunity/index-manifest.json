@@ -12,9 +12,9 @@
   "cards": {
     "url": "https://github.com/n0kito/vega-providers/releases/download/catalogs-172fc4b3ec62e7b637d4/cinema-images.json.zst",
     "compression": "zstd",
-    "bytes": 501999,
-    "sha256": "d586ce1a4e01e2dd15f9f3ad505b573db540e24103c5fb1b396c5669b092631c",
-    "uncompressedBytes": 1759502,
-    "uncompressedSha256": "193fdfc707c69636a23c86b6f35f4089ea743be6dc182b89edeabbb31a0b4da0"
+    "bytes": 502773,
+    "sha256": "f971521b185f7fdf8fb5c7c4413b4a91b707d2b449bc0fc7941378abad8365da",
+    "uncompressedBytes": 1760746,
+    "uncompressedSha256": "6989ab12d52478a24fc437d596f0e0232f3907c11ed4087af13465c120674e5d"
   }
 }

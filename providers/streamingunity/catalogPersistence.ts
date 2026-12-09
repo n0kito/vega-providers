@@ -1,5 +1,5 @@
 import { ProviderKvStore } from "../types";
-import { CatalogCard, CatalogIndex, Title, catalogCard } from "./catalogIndex";
+import { CatalogAlias, CatalogCard, CatalogIndex, Title, catalogAlias, catalogCard, validAliasPath } from "./catalogIndex";
 import { yieldToUi } from "./catalogProcessing";
 
 export const ACTIVE = "streamingunity-catalog-v1:active";
@@ -15,6 +15,7 @@ type WorkShard = {
 type Shard = Directory | WorkShard;
 export type Snapshot = {
   storageVersion: 2; revision: string; key: string; checkedAt: number; shards: Record<string, number>;
+  listingAliases?: Array<[string, CatalogAlias]>;
 };
 export type SnapshotView = {active: Snapshot; reads: Map<string, Promise<Shard>>; readers: number; retired?: boolean};
 
@@ -40,6 +41,7 @@ export async function deleteSnapshot(store: ProviderKvStore, snapshot: Snapshot)
 export async function saveSnapshot(store: ProviderKvStore, index: CatalogIndex, revision: string, checkedAt: number) {
   const key = DATA_PREFIX + revision + ":" + Date.now() + "-" + Math.random().toString(36).slice(2) + ":";
   const snapshot: Snapshot = {storageVersion: 2, key, revision, checkedAt, shards: {}};
+  const listingAliases: Array<[string, CatalogAlias]> = [];
   const directories = new Map<string, Directory>();
   const works = new Map<string, WorkShard>();
   const assigned = new Set<number>();
@@ -62,6 +64,8 @@ export async function saveSnapshot(store: ProviderKvStore, index: CatalogIndex, 
       assigned.add(work.workId);
       shard.works.push(work);
     }
+    const alias = catalogAlias(index, id);
+    if (alias) listingAliases.push([id, alias]);
     if (++processed % 1024 === 0) await yieldToUi();
   }
   for (const [id, rule] of index.rules) {
@@ -83,6 +87,7 @@ export async function saveSnapshot(store: ProviderKvStore, index: CatalogIndex, 
       }
       if (++processed % 4 === 0) await yieldToUi();
     }
+    snapshot.listingAliases = listingAliases;
     await store.set(ACTIVE, snapshot);
     return snapshot;
   } catch (error) {
@@ -123,7 +128,7 @@ function readShard(store: ProviderKvStore, view: SnapshotView, name: string) {
   return pending;
 }
 
-export type CatalogSelection = {ids: readonly string[]; cardsOnly?: boolean};
+export type CatalogSelection = {ids: readonly string[]; cardsOnly?: boolean; listings?: boolean};
 
 export async function readSnapshot(store: ProviderKvStore, view: SnapshotView,
   selection?: CatalogSelection): Promise<CatalogIndex> {
@@ -131,6 +136,17 @@ export async function readSnapshot(store: ProviderKvStore, view: SnapshotView,
   const workBuckets = new Set<string>();
   if (selection) {
     const ids = new Set(selection.ids.filter(id => /^\d+$/.test(id)));
+    if (selection.listings && Array.isArray(view.active.listingAliases)) {
+      index.aliases = new Map();
+      for (const entry of view.active.listingAliases) {
+        if (!Array.isArray(entry)) continue;
+        const [id, alias] = entry;
+        if (typeof id !== "string" || !/^\d+$/.test(id) || !alias || id === alias.primaryId ||
+            !validAliasPath(alias.path, alias.primaryId)) continue;
+        if (ids.has(id)) ids.add(alias.primaryId);
+        index.aliases.set(id, alias);
+      }
+    }
     const buckets = new Set([...ids].map(cardBucket));
     index.cards = new Map();
     for (const bucket of buckets) {

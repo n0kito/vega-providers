@@ -1,6 +1,7 @@
 import { Post, ProviderContext } from "../types";
 import { applyArtworkToCard } from "./liveArtwork";
-import { loadCardCatalog, loadCatalog } from "./catalogStore";
+import { loadCardCatalog } from "./catalogStore";
+import { groupListings, listingCatalog } from "./catalogListings";
 import { readArtworkQuality } from "./artworkQuality";
 import {
   DEFAULT_CDN_URL,
@@ -672,10 +673,7 @@ const getLiveSearchPosts = async function ({
 
 export async function getPosts(args: Parameters<typeof getLivePosts>[0] & {limit?: number}): Promise<Post[]> {
   if (args.signal?.aborted) return [];
-  const {limit} = args;
-  const posts = getLivePosts(args).then(items =>
-    typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? items.slice(0, limit) : items);
-  return withSelectedArtwork(posts, args.providerContext, args.signal);
+  return withSelectedArtwork(getLivePosts(args), args.providerContext, args.signal, args.limit);
 }
 
 export async function getSearchPosts(args: Parameters<typeof getLiveSearchPosts>[0]): Promise<Post[]> {
@@ -683,16 +681,18 @@ export async function getSearchPosts(args: Parameters<typeof getLiveSearchPosts>
   return withSelectedArtwork(getLiveSearchPosts(args), args.providerContext, args.signal);
 }
 
-async function withSelectedArtwork(live: Promise<Post[]>, context: ProviderContext, signal?: AbortSignal) {
+async function withSelectedArtwork(live: Promise<Post[]>, context: ProviderContext, signal?: AbortSignal, limit?: number) {
   const [posts, quality, cards] = await Promise.all([
     live, readArtworkQuality(context), loadCardCatalog(context),
   ]);
-  if (signal?.aborted) return [];
-  const catalog = cards ?? await loadCatalog(context, true, {
-    ids: posts.map(post => extractTitleId(post.link)), cardsOnly: true,
-  });
   if (signal?.aborted || !posts.length) return [];
-  const decorated = await Promise.all(posts.map(post =>
-    applyArtworkToCard(post, liveSources.get(post), context, catalog, quality, signal)));
+  const catalog = await listingCatalog(context, posts.map(post => extractTitleId(post.link)), cards);
+  const grouped = await groupListings(posts, post => post, catalog, context, signal);
+  if (signal?.aborted || !posts.length) return [];
+  const visible = typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0
+    ? grouped.slice(0, limit) : grouped;
+  const decorated = await Promise.all(visible.map(({row, post}) =>
+    applyArtworkToCard(post, extractTitleId(row.link) === extractTitleId(post.link) ? liveSources.get(row) : undefined,
+      context, catalog, quality, signal)));
   return signal?.aborted ? [] : decorated;
 }

@@ -1,5 +1,5 @@
 import { ProviderContext } from "../types";
-import { CatalogCard, CatalogIndex } from "./catalogIndex";
+import { CatalogAlias, CatalogCard, CatalogIndex, validAliasPath } from "./catalogIndex";
 import { checksum, decodeCatalogUtf8, decompressCatalog, yieldToUi } from "./catalogProcessing";
 
 const PREFIX = "streamingunity-cards-v1:";
@@ -25,6 +25,9 @@ function parseIndex(json: string, revision: string): CatalogIndex {
   if (payload?.format !== FORMAT || payload.schemaVersion !== 1 || payload.revision !== revision ||
       !Array.isArray(payload.cards) || !payload.cards.length) throw new Error("Invalid StreamingUnity card index");
   const cards = new Map<string, CatalogCard>();
+  const hasAliases = Array.isArray(payload.aliases);
+  const seenWorks = new Set<number>();
+  const repeatedWorks = new Set<number>();
   for (const card of payload.cards) {
     if (!Array.isArray(card) || card.length !== 4 || typeof card[0] !== "string" ||
         !/^\d+$/.test(card[0]) || cards.has(card[0]) || !bounded(card[1], Number.MAX_SAFE_INTEGER) ||
@@ -32,6 +35,10 @@ function parseIndex(json: string, revision: string): CatalogIndex {
       throw new Error("Invalid StreamingUnity catalog card");
     }
     cards.set(card[0], card as CatalogCard);
+    if (!hasAliases) {
+      if (seenWorks.has(card[1])) repeatedWorks.add(card[1]);
+      seenWorks.add(card[1]);
+    }
   }
   const recentPosters = new Map<string, string>();
   if (Array.isArray(payload.recentPosters) && payload.recentPosters.length <= 250) {
@@ -42,7 +49,22 @@ function parseIndex(json: string, revision: string): CatalogIndex {
       }
     }
   }
-  return { cards, recentPosters, titles: new Map(), paths: new Map(), rules: new Map() };
+  const aliases = new Map<string, CatalogAlias>();
+  if (hasAliases) {
+    for (const entry of payload.aliases) {
+      if (!Array.isArray(entry) || entry.length !== 4) continue;
+      const [id, primaryId, path, title] = entry;
+      const card = cards.get(id);
+      if (id === primaryId || !card || card[1] !== cards.get(primaryId)?.[1] ||
+          !validAliasPath(path, primaryId) || !(title === null || typeof title === "string")) continue;
+      aliases.set(id, {primaryId, path, title: title || undefined});
+    }
+    // A group has exactly one explicit primary. A chain or cycle cannot be such a group.
+    const chained = [...aliases].filter(([, alias]) => aliases.has(alias.primaryId));
+    for (const [id] of chained) aliases.delete(id);
+  }
+  return { cards, recentPosters, repeatedWorks, aliases: hasAliases ? aliases : undefined,
+    titles: new Map(), paths: new Map(), rules: new Map() };
 }
 
 export async function restoreCards(context: ProviderContext): Promise<CardView | undefined> {

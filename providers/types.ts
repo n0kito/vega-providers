@@ -13,6 +13,8 @@ export interface Content {
 export interface Post {
   title: string;
   link: string;
+  catalogGroup?: string;
+  catalogSourceId?: string;
   image: string;
   posterResolved?: boolean;
   provider?: string;

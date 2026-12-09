@@ -23,9 +23,31 @@ export type CatalogIndex = {
   rules: Map<string, Rule>;
   cards?: Map<string, CatalogCard>;
   recentPosters?: Map<string, string>;
+  aliases?: Map<string, CatalogAlias>;
+  repeatedWorks?: Set<number>;
 };
 
 export type CatalogCard = [titleId: string, workId: number, title: string | null, image: string | null];
+export type CatalogAlias = {primaryId: string; path: string; title?: string};
+
+export function validAliasPath(path: unknown, primaryId: string): path is string {
+  return typeof path === "string" && /^\/it\/titles\/\d+(?:-[^/?#\\\s]+)?$/.test(path) &&
+    extractTitleId(path) === primaryId;
+}
+
+export function catalogAlias(index: CatalogIndex | undefined, id: string): CatalogAlias | undefined {
+  if (!index) return;
+  const compact = index.aliases?.get(id);
+  if (compact) return compact;
+  const work = index.titles.get(id);
+  const catalog = work?.policy?.catalog;
+  if (!work?.active || !index.paths.has(id) || !["variants", "seasons"].includes(catalog?.kind)) return;
+  const primaryId = /^streamingunity:(\d+)$/.exec(catalog.primary)?.[1];
+  if (!primaryId || primaryId === id || index.titles.get(primaryId)?.workId !== work.workId) return;
+  const path = index.paths.get(primaryId);
+  if (!validAliasPath(path, primaryId)) return;
+  return {primaryId, path, title: catalog.kind === "seasons" ? catalog.title : undefined};
+}
 
 export async function parseCatalog(json: string): Promise<CatalogIndex> {
   const payload = JSON.parse(json);

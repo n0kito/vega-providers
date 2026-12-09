@@ -40,13 +40,16 @@ const source = {id: 12, name: "Serie live", slug: "serie", type: "tv", plot: "Tr
 const inertia = props => '<div id="app" data-page="' +
   JSON.stringify({props}).replace(/&/g, "&amp;").replace(/"/g, "&quot;") + '"></div>';
 
-function fixture(name, image = poster(name), work) {
+function fixture(name, image = poster(name), work, variants = false) {
   const tables = {};
   const table = (key, columns, rows) => { tables[key] = {columns: columns.split(","), rows}; };
   table("works", "id,active,replaced_by,title,original_title,type,year,age", [[1,1,null,"Serie locale",null,"tv",2020,16]]);
   table("work_ids", "source,source_id,work_id", [["tmdb","33",1], ["tvdb","22",1]]);
-  table("provider_titles", "work_id,title_id,path,available", [[1,"12","/it/titles/12-serie",1]]);
-  table("work_policy", "work_id,policy", [[1,{providerArtworkOnly:true, displayTitle:"Serie locale", work}]]);
+  const providerTitles = [[1,"12","/it/titles/12-serie",1]];
+  if (variants) providerTitles.push([1,"13","/it/titles/13-alternativa",1]);
+  table("provider_titles", "work_id,title_id,path,available", providerTitles);
+  table("work_policy", "work_id,policy", [[1,{providerArtworkOnly:true, displayTitle:"Serie locale", work,
+    catalog:variants ? {kind:"variants",primary:"streamingunity:12"} : undefined}]]);
   table("provider_overrides", "work_id,title_id,ids", [[1,"12",{imdb:null}]]);
   table("seasons", "work_id,number,title,year,mappings", [[1,1,null,null,null]]);
   table("episodes", "id,work_id,season,number,title", [[2,1,1,1,"Originale"]]);
@@ -71,12 +74,12 @@ function fixture(name, image = poster(name), work) {
     bytes: compressed.length, sha256: sha(compressed), uncompressedBytes: raw.length}}};
 }
 
-function withCards(artifact = fixture("first"), recentPosters) {
+function withCards(artifact = fixture("first"), recentPosters, extra = {}) {
   const {revision, snapshot} = artifact.manifest;
   const full = JSON.parse(artifact.raw);
   const image = full.tables.artwork.rows.find(row => row[1] === "poster")[2];
   const raw = Buffer.from(JSON.stringify({format:"vega-cinema-streamingunity-cards-v1",
-    schemaVersion:1, revision, cards:[["12",1,"Serie locale",image]], recentPosters}));
+    schemaVersion:1, revision, cards:[["12",1,"Serie locale",image]], recentPosters, ...extra}));
   const result = spawnSync("zstd", ["-q","-c"], {input:raw});
   assert.equal(result.status,0,result.stderr?.toString());
   const compressedCards = result.stdout;
@@ -142,11 +145,14 @@ function harness(initial = fixture("first"), store = new Map()) {
           if (controls.hold) await controls.hold;
           return {data:Uint8Array.from(controls.corrupt ? Buffer.alloc(artifact.compressed.length) : artifact.compressed).buffer};
         }
-        if (url.includes("/browse/") || url.includes("/search?")) return {data:{titles:[source]}};
+        if (url.includes("/browse/") || url.includes("/search?")) return {data:{titles:controls.liveTitles ?? [source]}};
         if (url.includes("/season-1") && url.includes("streamingunity.test")) {
           return {data:inertia({title:source,loadedSeason:{number:1,episodes:[{id:55,number:1,name:"Originale"}]}})};
         }
-        if (url === "https://streamingunity.test/it/titles/12-serie") return {data:inertia({title:source})};
+        if (url === "https://streamingunity.test/it/titles/12-serie") {
+          if (controls.primaryUnavailable) throw new Error("Missing primary");
+          return {data:inertia({title:source, sliders: controls.related && [{name:"related",titles:controls.related}]})};
+        }
         if (url.includes("streamingunity.test/it/watch/12")) return {data:""};
         if (url === "https://vixsrc.to/tv/33/0/4") return {data:""};
         if (url.includes("themoviedb.org") && url.includes("/season/0")) {
@@ -447,11 +453,60 @@ test("migrates a verified v1 copy locally and exposes separate image quality set
   assert.equal(info.logo,"https://image.tmdb.org/t/p/original/logo.svg");
 });
 
-test("a bad first download rejects Home rather than exposing the live poster", async () => {
-  const h = harness();
+test("broken first downloads leave Home and search on the live source", async () => {
+  const h = harness(withCards());
   h.controls.corrupt = true;
-  await assert.rejects(direct.getPosts({...args,providerContext:h.context()}),/Invalid compressed/);
+  h.controls.corruptCards = true;
+  const providerContext = h.context();
+  const [home, search] = await Promise.all([
+    direct.getPosts({...args,providerContext}),
+    direct.getSearchPosts({...args,searchQuery:"Serie live",providerContext}),
+  ]);
+  assert.equal(home[0].image, poster("wrong"));
+  assert.equal(search[0].link, home[0].link);
   assert.equal(h.store.has(activeKey),false);
+});
+
+test("verified listing groups prefer the primary before the Home limit and in related titles", async () => {
+  const alt = {...source,id:13,slug:"alternativa",name:"Alternativa"};
+  const other = {...source,id:14,slug:"altra",name:"Altra"};
+  const h = harness(withCards(fixture("first"), undefined, {
+    cards:[["12",1,"Serie locale",poster("first")],["13",1,null,null],["14",2,null,null]],
+    aliases:[["13","12","/it/titles/12-serie",null],["14","12","/it/titles/12-serie",null]],
+  }));
+  h.controls.liveTitles = [alt,source,other];
+  h.controls.related = [alt,source,other];
+  const providerContext = h.context();
+  const home = await direct.getPosts({...args,limit:2,providerContext});
+  assert.deepEqual(home.map(post => post.link.split("/").pop()),["12-serie","14-altra"]);
+  assert.equal(home[0].catalogGroup,"12");
+  assert.equal(home[0].catalogSourceId,"13");
+  assert.equal(h.calls.filter(url => url.endsWith("/12-serie")).length,0);
+  const info = await directMeta.getMeta({link:home[0].link,provider:"streamingunity",providerContext});
+  assert.deepEqual(info.related.map(post => post.link.split("/").pop()),["12-serie","14-altra"]);
+  h.controls.liveTitles = [alt];
+  const search = await direct.getSearchPosts({...args,searchQuery:"Alternativa",providerContext});
+  assert.equal(search[0].link,home[0].link);
+  const unavailable = harness(withCards(fixture("first"), undefined, {
+    cards:[["12",1,"Serie locale",poster("first")],["13",1,null,null]],
+    aliases:[["13","12","/it/titles/12-serie",null]],
+  }));
+  unavailable.controls.liveTitles = [alt];
+  unavailable.controls.primaryUnavailable = true;
+  const fallback = await direct.getSearchPosts({...args,searchQuery:"Alternativa",providerContext:unavailable.context()});
+  assert.ok(fallback[0].link.endsWith("/13-alternativa"));
+  assert.equal(fallback[0].catalogGroup,undefined);
+});
+
+test("the full snapshot keeps verified listing aliases alongside cards without reading work shards", async () => {
+  const h = harness(withCards(fixture("first", poster("first"), undefined, true)));
+  h.controls.corruptCards = true;
+  h.controls.liveTitles = [{...source,id:13,slug:"alternativa",name:"Alternativa"}];
+  const posts = await direct.getSearchPosts({...args,searchQuery:"Alternativa",providerContext:h.context()});
+  assert.ok(posts[0].link.endsWith("/12-serie"));
+  assert.equal(posts[0].catalogGroup,"12");
+  assert.equal(posts[0].image,poster("first"));
+  assert.ok(!h.reads.some(key => /:w\d+:\d+$/.test(key)));
 });
 
 test("direct and StreamCenter details use corrected IDs, posters and mapped episode season", async () => {
@@ -493,7 +548,12 @@ test("the released Zstandard catalog works in the bundled Vega evaluator", {
   const ctx = h.context();
   assert.ok((await direct.getPosts({...args,providerContext:ctx})).length);
   const index = await loadCatalog(ctx,true);
-  assert.equal(index.titles.size,19367);
+  const decoded = spawnSync("zstd", ["-d","-q","-c"], {input:cards.data});
+  assert.equal(decoded.status,0,decoded.stderr?.toString());
+  const listingIndex = JSON.parse(decoded.stdout);
+  assert.equal(index.titles.size,listingIndex.cards.length);
+  assert.ok(listingIndex.aliases.some(([alt,primary]) => alt === "17112" && primary === "8581"));
+  assert.equal(h.store.get(activeKey).listingAliases.length,listingIndex.aliases.length);
   assert.ok(Object.keys(h.store.get(activeKey).shards).length > 1);
   const restored = await loadCatalog(h.context(),true);
   assert.equal(restored.titles.size,index.titles.size);
